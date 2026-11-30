@@ -108,6 +108,8 @@ def get_project_summary(
         "snapshot_id": str(sid),
         "analyzed_at": snapshot.created_at,
         "files": db.query(func.count(File.id)).filter(File.snapshot_id == sid).scalar() or 0,
+        "test_files": db.query(func.count(File.id)).filter(File.snapshot_id == sid, File.is_test.is_(True)).scalar() or 0,
+        "generated_files": db.query(func.count(File.id)).filter(File.snapshot_id == sid, File.is_generated.is_(True)).scalar() or 0,
         "modules": entity_counts.get("module", 0),
         "classes": entity_counts.get("class", 0),
         "functions": entity_counts.get("function", 0) + entity_counts.get("method", 0),

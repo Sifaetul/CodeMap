@@ -8,6 +8,8 @@ const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 type Summary = {
   analyzed_at: string;
   files: number;
+  test_files?: number;
+  generated_files?: number;
   modules: number;
   classes: number;
   functions: number;
@@ -106,8 +108,20 @@ export default function AnalysisSummary({ projectId, refreshKey }: { projectId: 
 
   return (
     <section className="card card-body space-y-8">
-      <div className="flex items-baseline justify-between">
-        <h2 className="card-title">Analysis summary</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <h2 className="card-title">Analysis summary</h2>
+          {(summary.test_files ?? 0) > 0 && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+              {summary.test_files} test {summary.test_files === 1 ? 'file' : 'files'}
+            </span>
+          )}
+          {(summary.generated_files ?? 0) > 0 && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+              {summary.generated_files} generated
+            </span>
+          )}
+        </div>
         <span className="text-xs text-slate-400">
           {parseServerDate(summary.analyzed_at)?.toLocaleString() ?? ''}
         </span>

@@ -77,3 +77,36 @@ def test_job_status_ownership_isolation(client, db):
     # Other user cannot view owner's job status
     res_other = client.get(f"/api/analysis/{job.id}", headers=other_headers)
     assert res_other.status_code == 404
+
+
+def test_project_summary_includes_test_and_generated_counts(client, db):
+    from packages.shared.models.code_entity import File
+
+    client.post("/api/auth/register", json={"email": "sum@example.com", "password": "password123"})
+    token = client.post("/api/auth/login", data={"username": "sum@example.com", "password": "password123"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    proj_id = client.post("/api/projects", headers=headers, json={"name": "SummaryProj"}).json()["id"]
+    repo = Repository(project_id=uuid.UUID(proj_id), url="https://github.com/test/sum", source_type="github")
+    db.add(repo)
+    db.commit()
+
+    snapshot = RepositorySnapshot(repository_id=repo.id)
+    db.add(snapshot)
+    db.commit()
+
+    job = AnalysisJob(snapshot_id=snapshot.id, status="COMPLETED", progress="100%")
+    db.add(job)
+    db.add_all([
+        File(snapshot_id=snapshot.id, path="app.py", language="python", is_test=False, is_generated=False),
+        File(snapshot_id=snapshot.id, path="tests/test_app.py", language="python", is_test=True, is_generated=False),
+        File(snapshot_id=snapshot.id, path="dist/out.min.js", language="javascript", is_test=False, is_generated=True),
+    ])
+    db.commit()
+
+    res = client.get(f"/api/analysis/projects/{proj_id}/summary", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["files"] == 3
+    assert body["test_files"] == 1
+    assert body["generated_files"] == 1

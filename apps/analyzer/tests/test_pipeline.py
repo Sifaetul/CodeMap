@@ -253,3 +253,48 @@ class Beta:
         ).first()
         assert rel is not None and rel.callee_id == alpha_run.id
         db.close()
+
+
+def test_pipeline_classifies_test_and_generated_files_and_excludes_tests_from_dead_code():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.makedirs(os.path.join(temp_dir, "src"), exist_ok=True)
+        os.makedirs(os.path.join(temp_dir, "tests"), exist_ok=True)
+
+        with open(os.path.join(temp_dir, "src", "core.py"), "w", encoding="utf-8") as f:
+            f.write("def unused_helper():\n    return 42\n")
+
+        with open(os.path.join(temp_dir, "tests", "test_core.py"), "w", encoding="utf-8") as f:
+            f.write("def test_feature_behavior():\n    assert True\n")
+
+        with open(os.path.join(temp_dir, "src", "bundle.min.js"), "w", encoding="utf-8") as f:
+            f.write("function generatedBundle(){return 1;}\n")
+
+        db = TestingSessionLocal()
+        snapshot_id = str(uuid.uuid4())
+        job = AnalysisJob(id=uuid.uuid4(), snapshot_id=uuid.UUID(snapshot_id), status="PENDING")
+        db.add(job)
+        db.commit()
+
+        run_analysis_pipeline(db, snapshot_id, temp_dir, job)
+        assert job.status == "COMPLETED"
+
+        files = {
+            f.path: f
+            for f in db.query(File).filter(File.snapshot_id == uuid.UUID(snapshot_id)).all()
+        }
+        assert files["src/core.py"].is_test is False
+        assert files["src/core.py"].is_generated is False
+        assert files["tests/test_core.py"].is_test is True
+        assert files["src/bundle.min.js"].is_generated is True
+
+        dead_descs = [
+            f.description
+            for f in db.query(AnalysisFinding).filter(
+                AnalysisFinding.snapshot_id == uuid.UUID(snapshot_id),
+                AnalysisFinding.type == "DEAD_CODE",
+            ).all()
+        ]
+        assert any("unused_helper" in d for d in dead_descs)
+        assert not any("test_feature_behavior" in d for d in dead_descs)
+        assert not any("generatedBundle" in d for d in dead_descs)
+        db.close()

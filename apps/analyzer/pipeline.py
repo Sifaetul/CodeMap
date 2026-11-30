@@ -16,6 +16,41 @@ from collections import defaultdict
 MAX_STORED_FILE_BYTES = 512 * 1024
 
 
+def _is_test_file(rel_path: str) -> bool:
+    """Identify test/spec files so dead-code detection treats them as entrypoints."""
+    norm = rel_path.replace("\\", "/")
+    parts = [p.lower() for p in norm.split("/") if p]
+    base = parts[-1] if parts else ""
+    raw_base = norm.split("/")[-1] if norm else ""
+    if any(p in ("test", "tests", "__tests__", "spec", "specs") for p in parts[:-1]):
+        return True
+    return (
+        base.startswith("test_")
+        or base == "conftest.py"
+        or base.endswith((
+            "_test.py", "_test.go",
+            ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+            ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+        ))
+        or raw_base.endswith(("Test.java", "Tests.java", "Spec.java"))
+    )
+
+
+def _is_generated_file(rel_path: str) -> bool:
+    """Identify build artifacts, bundles, lockfiles, or auto-generated code."""
+    norm = rel_path.replace("\\", "/")
+    parts = [p.lower() for p in norm.split("/") if p]
+    base = parts[-1] if parts else ""
+    if any(p in ("__generated__", "generated", "dist", "build", "migrations", "alembic") for p in parts[:-1]):
+        return True
+    if base in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "cargo.lock"):
+        return True
+    return base.endswith((
+        ".min.js", ".min.css", ".pb.go", "_pb2.py", "_pb2_grpc.py",
+        ".generated.ts", ".generated.tsx", ".d.ts",
+    ))
+
+
 def _attach_text_content(file_record: File, abs_path: str):
     """Keep the text of every small text file so the project can be downloaded and
     viewed later even when the workspace is gone (serverless). Binaries are flagged."""
@@ -117,7 +152,9 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
             f = File(
                 snapshot_id=parsed_snapshot_uuid,
                 path=rel_path,
-                language=detect_language(rel_path)
+                language=detect_language(rel_path),
+                is_test=_is_test_file(rel_path),
+                is_generated=_is_generated_file(rel_path),
             )
             _attach_text_content(f, os.path.join(workspace_dir, rel_path))
             db.add(f)
@@ -167,9 +204,13 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
         module_records[module_name] = module_ce.id
         all_entity_ids.append(str(module_ce.id))
 
-        # Check if entrypoint file (main, index, app)
+        # Check if entrypoint file (main, index, app, tests, or generated bundles)
         base_filename = os.path.basename(rel_path).lower()
-        if any(base_filename.startswith(p) for p in ["main.", "index.", "app.", "server."]):
+        if (
+            file_record.is_test
+            or file_record.is_generated
+            or any(base_filename.startswith(p) for p in ["main.", "index.", "app.", "server."])
+        ):
             entrypoint_ids.add(str(module_ce.id))
 
         try:
@@ -207,7 +248,11 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                     qualified_entity_map[ent["qualified_name"]] = ce.id
                 all_entity_ids.append(str(ce.id))
                 
-                if ent["name"] in ["main", "handler", "default", "App"]:
+                if (
+                    file_record.is_test
+                    or file_record.is_generated
+                    or ent["name"] in ["main", "handler", "default", "App"]
+                ):
                     entrypoint_ids.add(str(ce.id))
 
                 if ent["type"] == "class":
@@ -216,8 +261,13 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                 elif ent["type"] == "function":
                     db.add(FunctionEntity(id=ce.id, is_async=bool(ent.get("is_async", False))))
 
-                # Flag high cyclomatic complexity hotspots for maintainability insights
-                if ent["type"] in ("function", "method") and ent.get("start_line") and ent.get("end_line"):
+                # Flag high cyclomatic complexity hotspots for non-generated code
+                if (
+                    not file_record.is_generated
+                    and ent["type"] in ("function", "method")
+                    and ent.get("start_line")
+                    and ent.get("end_line")
+                ):
                     snippet_lines = content.splitlines()[ent["start_line"] - 1 : ent["end_line"]]
                     complexity = compute_cyclomatic_complexity("\n".join(snippet_lines))
                     if complexity >= 10:
