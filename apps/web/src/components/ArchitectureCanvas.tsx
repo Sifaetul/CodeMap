@@ -203,6 +203,7 @@ export default function ArchitectureCanvas({
   const boundsRef = useRef({ minX: 0, minY: 0, maxX: 1000, maxY: 600 });
   const hoveredIdRef = useRef<string | null>(null);
   const hoveredEdgeIdRef = useRef<string | null>(null);
+  const hasActiveFlowRef = useRef(false);
 
   const camRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const targetCamRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
@@ -397,7 +398,7 @@ export default function ArchitectureCanvas({
       mctx.strokeRect(rx, ry, rw, rh);
     };
 
-    const drawScene = () => {
+    const drawScene = (nowMs: number) => {
       const { w: vw, h: vh } = sizeRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cam = camRef.current;
@@ -451,7 +452,15 @@ export default function ArchitectureCanvas({
           segments: [number, number, number, number][];
         }
       >();
-      const topEdges: { sx: number; sy: number; tx: number; ty: number; edge: CanvasEdge }[] = [];
+      const topEdges: {
+        sx: number;
+        sy: number;
+        tx: number;
+        ty: number;
+        sColor: string;
+        tColor: string;
+        edge: CanvasEdge;
+      }[] = [];
 
       const hovEdgeId = hoveredEdgeIdRef.current;
 
@@ -477,7 +486,21 @@ export default function ArchitectureCanvas({
         }
 
         if (e.highlighted || e.id === hovEdgeId) {
-          topEdges.push({ sx, sy, tx, ty, edge: { ...e, highlighted: true, opacity: 1 } });
+          const sColor =
+            e.color === '#fb7185'
+              ? '#fb7185'
+              : e.type === 'containment'
+                ? TYPE_STYLES[sNode.data.type]?.c2 || e.color
+                : e.color;
+          const tColor =
+            e.color === '#fb7185'
+              ? '#fbbf24'
+              : e.type === 'containment'
+                ? TYPE_STYLES[tNode.data.type]?.c2 || e.color
+                : e.type === 'dependency'
+                  ? '#34d399'
+                  : '#c4b5fd';
+          topEdges.push({ sx, sy, tx, ty, sColor, tColor, edge: { ...e, highlighted: true, opacity: 1 } });
           continue;
         }
         const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}|${e.arrow ? 1 : 0}`;
@@ -539,19 +562,26 @@ export default function ArchitectureCanvas({
         ctx.strokeStyle = b.color;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        const minScreenPx = b.width >= 2.4 ? 2.1 : 1.65;
-        ctx.lineWidth = Math.max(b.width, minScreenPx * invZ);
-        ctx.globalAlpha = b.opacity;
+        const minScreenPx = b.width >= 2.4 ? 2.1 : 1.7;
+        const coreWidth = Math.max(b.width, minScreenPx * invZ);
         if (b.dashed && zoom >= 0.3) ctx.setLineDash([7, 5]);
         ctx.beginPath();
         for (const [sx, sy, tx, ty] of b.segments) {
           drawCurvedSegment(sx, sy, tx, ty);
         }
+        // Soft fiber-optic outer glow pass
+        ctx.lineWidth = coreWidth * 2.4;
+        ctx.globalAlpha = b.opacity * 0.18;
+        ctx.stroke();
+
+        // Crisp luminous core pass
+        ctx.lineWidth = coreWidth;
+        ctx.globalAlpha = b.opacity;
         ctx.stroke();
 
         if (b.arrow && zoom >= 0.25 && b.segments.length <= 500) {
           ctx.setLineDash([]);
-          const arrowSize = Math.min(20, Math.max(9, 9 * invZ));
+          const arrowSize = Math.min(20, Math.max(9.5, 9.5 * invZ));
           for (const [sx, sy, tx, ty] of b.segments) {
             const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
             drawArrowhead(cx, cy, tx, ty, b.color, arrowSize);
@@ -560,41 +590,77 @@ export default function ArchitectureCanvas({
         ctx.restore();
       });
 
-      for (const { sx, sy, tx, ty, edge } of topEdges) {
+      hasActiveFlowRef.current = topEdges.length > 0 && topEdges.length <= 45;
+
+      for (let edgeIdx = 0; edgeIdx < topEdges.length; edgeIdx++) {
+        const { sx, sy, tx, ty, sColor, tColor, edge } = topEdges[edgeIdx];
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        // Soft outer glow halo so highlighted dependency/call lines stand out sharply
-        ctx.strokeStyle = edge.color;
-        ctx.lineWidth = Math.max(edge.strokeWidth * 2.3, 6 * invZ);
-        ctx.globalAlpha = 0.25;
+        const edgeGrad = ctx.createLinearGradient(sx, sy, tx, ty);
+        edgeGrad.addColorStop(0, sColor);
+        edgeGrad.addColorStop(1, tColor);
+
+        // Soft outer glow halo
+        ctx.strokeStyle = edgeGrad;
+        ctx.lineWidth = Math.max(edge.strokeWidth * 2.5, 7 * invZ);
+        ctx.globalAlpha = 0.26;
         ctx.beginPath();
         drawCurvedSegment(sx, sy, tx, ty);
         ctx.stroke();
 
-        // Bold crisp core line
-        ctx.lineWidth = Math.max(edge.strokeWidth, 3.0 * invZ);
+        // Bold crisp gradient core line
+        ctx.lineWidth = Math.max(edge.strokeWidth, 3.2 * invZ);
         ctx.globalAlpha = edge.opacity;
-        if (edge.dashed) ctx.setLineDash([7, 5]);
+        if (edge.dashed) ctx.setLineDash([8, 5]);
         ctx.beginPath();
         drawCurvedSegment(sx, sy, tx, ty);
         ctx.stroke();
 
         ctx.setLineDash([]);
         // Clear port dots at source bottom and target top
-        const portR = Math.min(8, Math.max(3.2, 3.4 * invZ));
-        ctx.fillStyle = edge.color;
+        const portR = Math.min(8, Math.max(3.4, 3.6 * invZ));
+        ctx.fillStyle = sColor;
         ctx.beginPath();
         ctx.arc(sx, sy, portR, 0, Math.PI * 2);
         ctx.fill();
+        ctx.fillStyle = tColor;
         ctx.beginPath();
-        ctx.arc(tx, ty, portR * 0.85, 0, Math.PI * 2);
+        ctx.arc(tx, ty, portR * 0.9, 0, Math.PI * 2);
         ctx.fill();
+
+        // Animated flow photon pulse along highlighted curves so direction pops effortlessly
+        if (hasActiveFlowRef.current) {
+          const t = ((nowMs * 0.00048) + edgeIdx * 0.19) % 1;
+          const u = 1 - t;
+          let px: number;
+          let py: number;
+          if (zoom < 0.35 || Math.abs(tx - sx) < 4) {
+            px = sx + (tx - sx) * t;
+            py = sy + (ty - sy) * t;
+          } else {
+            const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
+            px = u * u * u * sx + 3 * u * u * t * sx + 3 * u * t * t * tx + t * t * t * tx;
+            py = u * u * u * sy + 3 * u * u * t * (sy + dy) + 3 * u * t * t * (ty - dy) + t * t * t * ty;
+          }
+          const pulseR = Math.min(9, Math.max(3.6, 3.8 * invZ));
+          ctx.fillStyle = tColor;
+          ctx.globalAlpha = 0.4;
+          ctx.beginPath();
+          ctx.arc(px, py, pulseR * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.globalAlpha = 0.95;
+          ctx.beginPath();
+          ctx.arc(px, py, pulseR * 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (edge.arrow && zoom >= 0.16) {
           const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
-          const arrowSize = Math.min(24, Math.max(11, 11 * invZ));
-          drawArrowhead(cx, cy, tx, ty, edge.color, arrowSize);
+          const arrowSize = Math.min(24, Math.max(11.5, 11.5 * invZ));
+          ctx.globalAlpha = 1;
+          drawArrowhead(cx, cy, tx, ty, tColor, arrowSize);
         }
         ctx.restore();
       }
@@ -611,7 +677,7 @@ export default function ArchitectureCanvas({
       // Nodes with semantic zoom Level-of-Detail (LOD) & jewel glass card design
       const selId = selectedRef.current;
       const hovId = hoveredIdRef.current;
-      const lod = zoom < 0.2 ? 0 : zoom < 0.56 ? 1 : 2;
+      const lod = zoom < 0.18 ? 0 : zoom < 0.36 ? 1 : 2;
       const invLine = Math.max(1, invZ);
       const landmarkPills: { x: number; y: number; text: string; color: string }[] = [];
 
@@ -671,13 +737,16 @@ export default function ArchitectureCanvas({
         if (data.dimmed) ctx.globalAlpha = 0.28;
 
         if (lod === 0) {
+          drawRoundRectPath(ctx, nx, ny, nw, nh, 14);
           ctx.fillStyle = palette.bgTop;
-          ctx.fillRect(nx, ny, nw, nh);
-          ctx.fillStyle = palette.c2;
-          ctx.fillRect(nx, ny, 20, nh);
+          ctx.fill();
           ctx.strokeStyle = isSelected || isHovered || impactDepth !== null ? borderColor : palette.rim;
-          ctx.lineWidth = (isSelected || isHovered ? 2.6 : 1.3) * invLine;
-          ctx.strokeRect(nx, ny, nw, nh);
+          ctx.lineWidth = (isSelected || isHovered ? 2.8 : 1.4) * invLine;
+          ctx.stroke();
+
+          drawRoundRectPath(ctx, nx, ny, 20, nh, 10);
+          ctx.fillStyle = palette.c2;
+          ctx.fill();
 
           if (
             !data.dimmed &&
@@ -695,17 +764,23 @@ export default function ArchitectureCanvas({
         }
 
         // Ambient glow halo around card
-        drawRoundRectPath(ctx, nx, ny, nw, nh, 13);
+        drawRoundRectPath(ctx, nx, ny, nw, nh, 14);
         ctx.strokeStyle = auraColor;
         ctx.lineWidth = auraWidth;
         ctx.stroke();
 
-        // Rich vertical jewel-toned card gradient
+        // Rich vertical jewel-toned card gradient + subtle radial corner backlight
         const cardGrad = ctx.createLinearGradient(nx, ny, nx, ny + nh);
         cardGrad.addColorStop(0, palette.bgTop);
         cardGrad.addColorStop(1, palette.bgBottom);
-        drawRoundRectPath(ctx, nx, ny, nw, nh, 12);
+        drawRoundRectPath(ctx, nx, ny, nw, nh, 13);
         ctx.fillStyle = cardGrad;
+        ctx.fill();
+
+        const cornerGlow = ctx.createRadialGradient(nx + 34, ny + 32, 4, nx + 34, ny + 32, 84);
+        cornerGlow.addColorStop(0, palette.pillBg);
+        cornerGlow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = cornerGlow;
         ctx.fill();
 
         // Sharp outer rim
@@ -713,45 +788,70 @@ export default function ArchitectureCanvas({
         ctx.strokeStyle = borderColor;
         ctx.stroke();
 
-        // Top inner specular highlight sheen
+        // Top specular laser highlight gradient
+        const topLaser = ctx.createLinearGradient(nx + 16, ny, nx + nw - 16, ny);
+        topLaser.addColorStop(0, 'rgba(255,255,255,0)');
+        topLaser.addColorStop(0.28, palette.c2);
+        topLaser.addColorStop(0.55, 'rgba(255,255,255,0.45)');
+        topLaser.addColorStop(1, 'rgba(255,255,255,0)');
         ctx.beginPath();
-        ctx.moveTo(nx + 14, ny + 1);
-        ctx.lineTo(nx + nw - 14, ny + 1);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.lineWidth = 1;
+        ctx.moveTo(nx + 16, ny + 1);
+        ctx.lineTo(nx + nw - 16, ny + 1);
+        ctx.strokeStyle = topLaser;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
 
         // Left luminous type accent ribbon
-        drawRoundRectPath(ctx, nx + 5, ny + 11, 3.5, nh - 22, 2);
+        drawRoundRectPath(ctx, nx + 5, ny + 11, 3.8, nh - 22, 2);
         ctx.fillStyle = palette.c2;
         ctx.fill();
 
         if (lod === 1) {
-          // Light/medium zoom: screen-readable adaptive typography (~11.5 CSS px minimum!)
-          const fontPx = Math.min(28, Math.max(15, 11.2 * invZ));
+          // Light/medium zoom: styled glow dot + crisp screen-readable typography
+          ctx.beginPath();
+          ctx.arc(nx + 21, ny + nh / 2, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = palette.c2;
+          ctx.fill();
+          const fontPx = Math.min(26, Math.max(15, 11 * invZ));
           ctx.font = `600 ${fontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
           ctx.fillStyle = '#f8fafc';
           ctx.textBaseline = 'middle';
-          ctx.fillText(fitText(ctx, data.name || '', nw - 30), nx + 18, ny + nh / 2);
+          ctx.fillText(fitText(ctx, data.name || '', nw - 40), nx + 33, ny + nh / 2);
+
+          ctx.fillStyle = '#080d22';
+          ctx.strokeStyle = palette.c2;
+          ctx.lineWidth = 1.6 * invLine;
+          ctx.beginPath();
+          ctx.arc(nx + nw / 2, ny, 3.2 * invLine, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(nx + nw / 2, ny + nh, 3.2 * invLine, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
           ctx.restore();
           continue;
         }
 
-        // LOD 2: Eye-catching full detail card
+        // LOD 2: Flagship Jewel Glass Card with glowing icon medallion & degree badge
+        drawRoundRectPath(ctx, nx + 14, ny + 12, 40, 40, 11);
+        ctx.fillStyle = palette.glow;
+        ctx.fill();
+
         drawRoundRectPath(ctx, nx + 16, ny + 14, 36, 36, 9);
         const iconGrad = ctx.createLinearGradient(nx + 16, ny + 14, nx + 52, ny + 50);
         iconGrad.addColorStop(0, palette.c1);
         iconGrad.addColorStop(1, palette.c2);
         ctx.fillStyle = iconGrad;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.34)';
         ctx.lineWidth = 1;
         ctx.stroke();
         drawTypeGlyph(ctx, data.type, nx + 34, ny + 32);
 
         // Colored Type Pill Badge
         const typeText = (data.type || 'node').toUpperCase();
-        ctx.font = '700 9.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.font = '700 9px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
         const pillW = Math.min(72, ctx.measureText(typeText).width + 12);
         drawRoundRectPath(ctx, nx + 60, ny + 12, pillW, 15, 4);
         ctx.fillStyle = palette.pillBg;
@@ -763,11 +863,13 @@ export default function ArchitectureCanvas({
         // Crisp Adaptive Name
         const nameFontPx = Math.min(18, Math.max(13.5, 11 * invZ));
         ctx.font = `600 ${nameFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#ffffff';
         ctx.textBaseline = 'top';
-        ctx.fillText(fitText(ctx, data.name || '', nw - 84), nx + 60, ny + 32);
+        ctx.fillText(fitText(ctx, data.name || '', nw - 80), nx + 60, ny + 32);
 
-        // Status / Impact / PR badge
+        // Right corner chip: Impact Hop / Health PR / Ca·Ce connections / Live Pulse Dot
+        const ca = typeof data.ca === 'number' ? data.ca : 0;
+        const ce = typeof data.ce === 'number' ? data.ce : 0;
         if (impactDepth !== null) {
           const pillBg = impactDepth === 1 ? 'rgba(244, 63, 94, 0.25)' : 'rgba(245, 158, 11, 0.25)';
           const pillFg = impactDepth === 1 ? '#fda4af' : '#fcd34d';
@@ -787,23 +889,37 @@ export default function ArchitectureCanvas({
           ctx.fillStyle = '#e2e8f0';
           ctx.textBaseline = 'middle';
           ctx.fillText(label, nx + nw - 41, ny + 18.5);
-        } else if (data.type !== 'folder' && data.type !== 'file' && data.type !== 'module') {
+        } else if (ca > 0 || ce > 0) {
+          const degLabel = `${ca}·${ce}`;
+          ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
+          const degW = Math.max(28, ctx.measureText(degLabel).width + 10);
+          drawRoundRectPath(ctx, nx + nw - degW - 8, ny + 11, degW, 16, 5);
+          ctx.fillStyle = 'rgba(255,255,255,0.06)';
+          ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(degLabel, nx + nw - degW - 3, ny + 19);
+        } else {
           ctx.beginPath();
-          ctx.arc(nx + nw - 13, ny + 16, 3.2, 0, Math.PI * 2);
+          ctx.arc(nx + nw - 13, ny + 16, 5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.22)';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(nx + nw - 13, ny + 16, 2.6, 0, Math.PI * 2);
           ctx.fillStyle = '#4ade80';
           ctx.fill();
         }
 
-        // Top & bottom socket anchor rings so connected lines clearly dock into the card
-        ctx.fillStyle = '#080d22';
+        // Top & bottom glowing circuit socket anchor rings
+        ctx.fillStyle = '#070b1e';
         ctx.strokeStyle = palette.c2;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(nx + nw / 2, ny, 3.2, 0, Math.PI * 2);
+        ctx.arc(nx + nw / 2, ny, 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(nx + nw / 2, ny + nh, 3.2, 0, Math.PI * 2);
+        ctx.arc(nx + nw / 2, ny + nh, 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
@@ -840,7 +956,7 @@ export default function ArchitectureCanvas({
       drawMinimap(cam, vw, vh);
     };
 
-    const tick = () => {
+    const tick = (now: number) => {
       rafRef.current = 0;
       const cam = camRef.current;
       const tgt = targetCamRef.current;
@@ -860,8 +976,8 @@ export default function ArchitectureCanvas({
         cam.zoom = tgt.zoom;
       }
 
-      drawScene();
-      if (settling) {
+      drawScene(now);
+      if (settling || (hasActiveFlowRef.current && !document.hidden)) {
         rafRef.current = requestAnimationFrame(tick);
       }
     };

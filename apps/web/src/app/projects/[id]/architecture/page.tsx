@@ -12,8 +12,8 @@ import CodeViewer from '@/components/CodeViewer';
 
 const NODE_W = 220;
 const NODE_H = 64;
-const GAP_X = 40;
-const GAP_Y = 70;
+const GAP_X = 48;
+const GAP_Y = 88;
 
 type Box = { w: number; h: number; place: (x: number, y: number, out: Record<string, { x: number; y: number }>) => void };
 
