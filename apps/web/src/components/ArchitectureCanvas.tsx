@@ -402,7 +402,14 @@ export default function ArchitectureCanvas({
       // Batch non-highlighted edges by visual style so 4,000+ edges stroke in a few GPU batches
       const buckets = new Map<
         string,
-        { color: string; width: number; opacity: number; dashed: boolean; segments: [number, number, number, number][] }
+        {
+          color: string;
+          width: number;
+          opacity: number;
+          dashed: boolean;
+          arrow: boolean;
+          segments: [number, number, number, number][];
+        }
       >();
       const topEdges: { sx: number; sy: number; tx: number; ty: number; edge: CanvasEdge }[] = [];
 
@@ -431,7 +438,7 @@ export default function ArchitectureCanvas({
           topEdges.push({ sx, sy, tx, ty, edge: e });
           continue;
         }
-        const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}`;
+        const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}|${e.arrow ? 1 : 0}`;
         let bucket = buckets.get(key);
         if (!bucket) {
           bucket = {
@@ -439,12 +446,19 @@ export default function ArchitectureCanvas({
             width: e.strokeWidth,
             opacity: e.opacity,
             dashed: Boolean(e.dashed),
+            arrow: Boolean(e.arrow),
             segments: [],
           };
           buckets.set(key, bucket);
         }
         bucket.segments.push([sx, sy, tx, ty]);
       }
+
+      const curveControlTarget = (sx: number, sy: number, tx: number, ty: number): [number, number] => {
+        if (zoom < 0.35 || Math.abs(tx - sx) < 4) return [sx, sy];
+        const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
+        return [tx, ty - dy];
+      };
 
       const drawCurvedSegment = (sx: number, sy: number, tx: number, ty: number) => {
         ctx.moveTo(sx, sy);
@@ -459,28 +473,64 @@ export default function ArchitectureCanvas({
       buckets.forEach((b) => {
         ctx.save();
         ctx.strokeStyle = b.color;
-        ctx.lineWidth = Math.max(b.width, 0.85 * invZ);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const minScreenPx = b.width >= 2.4 ? 2.1 : 1.65;
+        ctx.lineWidth = Math.max(b.width, minScreenPx * invZ);
         ctx.globalAlpha = b.opacity;
-        if (b.dashed && zoom >= 0.35) ctx.setLineDash([6, 4]);
+        if (b.dashed && zoom >= 0.3) ctx.setLineDash([7, 5]);
         ctx.beginPath();
         for (const [sx, sy, tx, ty] of b.segments) {
           drawCurvedSegment(sx, sy, tx, ty);
         }
         ctx.stroke();
+
+        if (b.arrow && zoom >= 0.25 && b.segments.length <= 500) {
+          ctx.setLineDash([]);
+          const arrowSize = Math.min(20, Math.max(9, 9 * invZ));
+          for (const [sx, sy, tx, ty] of b.segments) {
+            const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
+            drawArrowhead(cx, cy, tx, ty, b.color, arrowSize);
+          }
+        }
         ctx.restore();
       });
 
       for (const { sx, sy, tx, ty, edge } of topEdges) {
         ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        // Soft outer glow halo so highlighted dependency/call lines stand out sharply
         ctx.strokeStyle = edge.color;
-        ctx.lineWidth = Math.max(edge.strokeWidth, 1.5 * invZ);
-        ctx.globalAlpha = edge.opacity;
-        if (edge.dashed) ctx.setLineDash([6, 4]);
+        ctx.lineWidth = Math.max(edge.strokeWidth * 2.3, 6 * invZ);
+        ctx.globalAlpha = 0.25;
         ctx.beginPath();
         drawCurvedSegment(sx, sy, tx, ty);
         ctx.stroke();
-        if (edge.arrow && zoom >= 0.22) {
-          drawArrowhead(sx, sy + (ty - sy) * 0.55, tx, ty, edge.color, 9);
+
+        // Bold crisp core line
+        ctx.lineWidth = Math.max(edge.strokeWidth, 3.0 * invZ);
+        ctx.globalAlpha = edge.opacity;
+        if (edge.dashed) ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        drawCurvedSegment(sx, sy, tx, ty);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        // Clear port dots at source bottom and target top
+        const portR = Math.min(8, Math.max(3.2, 3.4 * invZ));
+        ctx.fillStyle = edge.color;
+        ctx.beginPath();
+        ctx.arc(sx, sy, portR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tx, ty, portR * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (edge.arrow && zoom >= 0.16) {
+          const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
+          const arrowSize = Math.min(24, Math.max(11, 11 * invZ));
+          drawArrowhead(cx, cy, tx, ty, edge.color, arrowSize);
         }
         ctx.restore();
       }

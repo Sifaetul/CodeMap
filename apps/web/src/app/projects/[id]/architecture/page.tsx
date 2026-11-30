@@ -93,7 +93,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
   return nodes.map((n) => ({ ...n, width: NODE_W, height: NODE_H, position: positions[n.id] || { x: 0, y: 0 } }));
 };
 
-const EDGE_COLORS: Record<string, string> = { call: '#7cc4f5', dependency: '#f3dfa2', containment: '#8187ff' };
+const EDGE_COLORS: Record<string, string> = { call: '#5ad2ff', dependency: '#fde047', containment: '#8b93ff' };
 
 export default function ArchitecturePage({ params }: { params: { id: string } }) {
   const router = useRouter();
@@ -201,15 +201,15 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       const color = isImpactEdge ? '#fb7185' : EDGE_COLORS[e.type] || EDGE_COLORS.containment;
       const highlighted = isImpactEdge || (!!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId));
       const isStructure = e.type === 'containment';
-      const base = isStructure ? 1 : 1.75;
+      const base = isStructure ? 2.1 : 2.6;
       return {
         id: e.id,
         source: e.source,
         target: e.target,
         type: e.type,
         color,
-        strokeWidth: highlighted ? base + 1.5 : base,
-        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.15 : isStructure ? 0.35 : 0.8,
+        strokeWidth: highlighted ? base + 1.6 : base,
+        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.32 : isStructure ? 0.72 : 0.92,
         dashed: e.type === 'dependency',
         highlighted,
         arrow: !isStructure,
