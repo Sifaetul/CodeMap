@@ -179,6 +179,109 @@ function getCollapsePillRect(
   };
 }
 
+function buildTreePoints(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  route?: EdgeRouteHint
+): [number, number][] {
+  if (route?.mode === 'spine') {
+    const railX = typeof route.spineX === 'number' ? route.spineX : sx;
+    if (typeof route.parentBusY === 'number') {
+      return [
+        [sx, sy],
+        [sx, route.parentBusY],
+        [railX, route.parentBusY],
+        [railX, ty],
+        [tx, ty],
+      ];
+    }
+    return [
+      [railX, sy],
+      [railX, ty],
+      [tx, ty],
+    ];
+  }
+  if (Math.abs(sx - tx) < 2 && (!route || route.spineX === undefined)) {
+    return [
+      [sx, sy],
+      [tx, ty],
+    ];
+  }
+  if (
+    route &&
+    typeof route.spineX === 'number' &&
+    typeof route.parentBusY === 'number' &&
+    typeof route.rowBusY === 'number'
+  ) {
+    return [
+      [sx, sy],
+      [sx, route.parentBusY],
+      [route.spineX, route.parentBusY],
+      [route.spineX, route.rowBusY],
+      [tx, route.rowBusY],
+      [tx, ty],
+    ];
+  }
+  const busY = route && typeof route.rowBusY === 'number' ? route.rowBusY : (sy + ty) / 2;
+  return [
+    [sx, sy],
+    [sx, busY],
+    [tx, busY],
+    [tx, ty],
+  ];
+}
+
+function drawRoundedTreePolyline(ctx: CanvasRenderingContext2D, pts: [number, number][], r: number) {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1];
+    const [cx, cy] = pts[i];
+    const [nx, ny] = pts[i + 1];
+    const v1x = cx - px;
+    const v1y = cy - py;
+    const v2x = nx - cx;
+    const v2y = ny - cy;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 0.5 || len2 < 0.5) {
+      ctx.lineTo(cx, cy);
+      continue;
+    }
+    const rad = Math.min(r, len1 * 0.48, len2 * 0.48);
+    ctx.lineTo(cx - (v1x / len1) * rad, cy - (v1y / len1) * rad);
+    ctx.quadraticCurveTo(cx, cy, cx + (v2x / len2) * rad, cy + (v2y / len2) * rad);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last[0], last[1]);
+}
+
+function samplePolylinePoint(pts: [number, number][], t: number): [number, number] {
+  let total = 0;
+  const segLens: number[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(len);
+    total += len;
+  }
+  if (total <= 0.001) return pts[0];
+  let target = Math.max(0, Math.min(1, t)) * total;
+  for (let i = 0; i < segLens.length; i++) {
+    const len = segLens[i];
+    if (target <= len || i === segLens.length - 1) {
+      const frac = len > 0 ? target / len : 0;
+      return [
+        pts[i][0] + (pts[i + 1][0] - pts[i][0]) * frac,
+        pts[i][1] + (pts[i + 1][1] - pts[i][1]) * frac,
+      ];
+    }
+    target -= len;
+  }
+  return pts[pts.length - 1];
+}
+
 function evalCubicBezier(
   p0x: number,
   p0y: number,
@@ -217,50 +320,7 @@ function traceContainmentCurve(
   ty: number,
   route?: EdgeRouteHint
 ) {
-  if (route?.mode === 'spine') {
-    const railX = typeof route.spineX === 'number' ? route.spineX : sx;
-    if (typeof route.parentBusY === 'number') {
-      const entryY = Math.min(ty - 14, Math.max(sy + 20, route.parentBusY + 12));
-      const midY = (sy + entryY) * 0.5;
-      ctx.moveTo(sx, sy);
-      ctx.bezierCurveTo(sx, midY, railX, midY, railX, entryY);
-      const curveR = Math.min(34, Math.max(18, (ty - entryY) * 0.65));
-      const bendY = Math.max(entryY, ty - curveR);
-      if (bendY > entryY + 1) ctx.lineTo(railX, bendY);
-      ctx.bezierCurveTo(railX, ty, railX + (tx - railX) * 0.34, ty, tx, ty);
-      return;
-    }
-    const curveR = Math.min(34, Math.max(18, (ty - sy) * 0.65));
-    const bendY = Math.max(sy, ty - curveR);
-    ctx.moveTo(sx, sy);
-    if (bendY > sy + 1) ctx.lineTo(sx, bendY);
-    ctx.bezierCurveTo(sx, ty, sx + (tx - sx) * 0.34, ty, tx, ty);
-    return;
-  }
-
-  // Multi-row gutter detour fallback (smooth rounded S-curves instead of rigid 90deg bus lines)
-  if (
-    route &&
-    typeof route.spineX === 'number' &&
-    typeof route.parentBusY === 'number' &&
-    typeof route.rowBusY === 'number'
-  ) {
-    const mid1 = (sy + route.rowBusY) * 0.5;
-    ctx.moveTo(sx, sy);
-    ctx.bezierCurveTo(sx, mid1, route.spineX, route.parentBusY, route.spineX, (route.parentBusY + route.rowBusY) * 0.5);
-    ctx.bezierCurveTo(route.spineX, route.rowBusY, tx, route.rowBusY, tx, ty);
-    return;
-  }
-
-  // Standard parent -> child graceful organic tree S-curve
-  if (Math.abs(sx - tx) < 2) {
-    ctx.moveTo(sx, sy);
-    ctx.lineTo(tx, ty);
-    return;
-  }
-  const [c1x, c1y, c2x, c2y] = getEdgeControlCurve(sx, sy, tx, ty);
-  ctx.moveTo(sx, sy);
-  ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
+  drawRoundedTreePolyline(ctx, buildTreePoints(sx, sy, tx, ty, route), 15);
 }
 
 function sampleContainmentCurvePoint(
@@ -271,57 +331,213 @@ function sampleContainmentCurvePoint(
   t: number,
   route?: EdgeRouteHint
 ): [number, number] {
-  const clamped = Math.max(0, Math.min(1, t));
-  if (route?.mode === 'spine') {
-    const railX = typeof route.spineX === 'number' ? route.spineX : sx;
-    if (typeof route.parentBusY === 'number') {
-      const entryY = Math.min(ty - 14, Math.max(sy + 20, route.parentBusY + 12));
-      const midY = (sy + entryY) * 0.5;
-      const curveR = Math.min(34, Math.max(18, (ty - entryY) * 0.65));
-      const bendY = Math.max(entryY, ty - curveR);
-      if (clamped < 0.34) {
-        return evalCubicBezier(sx, sy, sx, midY, railX, midY, railX, entryY, clamped / 0.34);
-      }
-      if (clamped < 0.68 && bendY > entryY + 1) {
-        const u = (clamped - 0.34) / 0.34;
-        return [railX, entryY + (bendY - entryY) * u];
-      }
-      const startFrac = bendY > entryY + 1 ? 0.68 : 0.34;
-      const u = (clamped - startFrac) / (1 - startFrac);
-      return evalCubicBezier(railX, bendY, railX, ty, railX + (tx - railX) * 0.34, ty, tx, ty, u);
+  return samplePolylinePoint(buildTreePoints(sx, sy, tx, ty, route), t);
+}
+
+type TreeBucketItem = {
+  source: string;
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  route?: EdgeRouteHint;
+};
+
+// Draws clean, single-pass tree canopies (╭───┼───╮) and vertical file-tree spines (├── / ╰──)
+// per parent node so shared trunks never overdraw into thick bus bars.
+function traceDeduplicatedTreeBucket(
+  ctx: CanvasRenderingContext2D,
+  items: TreeBucketItem[],
+  r = 15
+): [number, number][] {
+  const bySource = new Map<string, TreeBucketItem[]>();
+  for (const item of items) {
+    let list = bySource.get(item.source);
+    if (!list) {
+      list = [];
+      bySource.set(item.source, list);
     }
-    const curveR = Math.min(34, Math.max(18, (ty - sy) * 0.65));
-    const bendY = Math.max(sy, ty - curveR);
-    const stemLen = Math.max(0, bendY - sy);
-    const branchLen = Math.hypot(tx - sx, ty - bendY);
-    const split = stemLen + branchLen > 1 ? Math.min(0.75, Math.max(0.25, stemLen / (stemLen + branchLen))) : 0;
-    if (stemLen > 1 && clamped < split) {
-      const u = clamped / split;
-      return [sx, sy + (bendY - sy) * u];
-    }
-    const u = stemLen > 1 ? (clamped - split) / (1 - split) : clamped;
-    return evalCubicBezier(sx, bendY, sx, ty, sx + (tx - sx) * 0.34, ty, tx, ty, u);
+    list.push(item);
   }
 
-  if (
-    route &&
-    typeof route.spineX === 'number' &&
-    typeof route.parentBusY === 'number' &&
-    typeof route.rowBusY === 'number'
-  ) {
-    const mid1 = (sy + route.rowBusY) * 0.5;
-    const midY = (route.parentBusY + route.rowBusY) * 0.5;
-    if (clamped < 0.5) {
-      return evalCubicBezier(sx, sy, sx, mid1, route.spineX, route.parentBusY, route.spineX, midY, clamped * 2);
-    }
-    return evalCubicBezier(route.spineX, midY, route.spineX, route.rowBusY, tx, route.rowBusY, tx, ty, (clamped - 0.5) * 2);
-  }
+  const junctions: [number, number][] = [];
 
-  if (Math.abs(sx - tx) < 2) {
-    return [sx + (tx - sx) * clamped, sy + (ty - sy) * clamped];
-  }
-  const [c1x, c1y, c2x, c2y] = getEdgeControlCurve(sx, sy, tx, ty);
-  return evalCubicBezier(sx, sy, c1x, c1y, c2x, c2y, tx, ty, clamped);
+  const traceSpineRail = (railX: number, topY: number, railItems: TreeBucketItem[]) => {
+    const sorted = [...railItems].sort((a, b) => a.ty - b.ty);
+    const last = sorted[sorted.length - 1];
+    const effR = Math.min(14, Math.max(4, (last.tx - railX) * 0.45));
+    const endRailY = Math.max(topY, last.ty - effR);
+    ctx.moveTo(railX, topY);
+    ctx.lineTo(railX, endRailY);
+    ctx.quadraticCurveTo(railX, last.ty, Math.min(last.tx, railX + effR), last.ty);
+    ctx.lineTo(last.tx, last.ty);
+
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const cur = sorted[i];
+      const curR = Math.min(effR, Math.max(4, cur.ty - topY));
+      ctx.moveTo(railX, cur.ty - curR);
+      ctx.quadraticCurveTo(railX, cur.ty, Math.min(cur.tx, railX + curR), cur.ty);
+      ctx.lineTo(cur.tx, cur.ty);
+    }
+  };
+
+  bySource.forEach((group) => {
+    const multiRow: TreeBucketItem[] = [];
+    const directRails = new Map<number, TreeBucketItem[]>();
+    const canopyBus: TreeBucketItem[] = [];
+    const canopyRails = new Map<number, TreeBucketItem[]>();
+
+    for (const it of group) {
+      if (it.route?.mode === 'spine') {
+        const railKey = Math.round(it.route.spineX ?? it.sx);
+        if (typeof it.route.parentBusY === 'number') {
+          let list = canopyRails.get(railKey);
+          if (!list) {
+            list = [];
+            canopyRails.set(railKey, list);
+          }
+          list.push(it);
+        } else {
+          let list = directRails.get(railKey);
+          if (!list) {
+            list = [];
+            directRails.set(railKey, list);
+          }
+          list.push(it);
+        }
+      } else if (typeof it.route?.spineX === 'number') {
+        multiRow.push(it);
+      } else {
+        canopyBus.push(it);
+      }
+    }
+
+    for (const it of multiRow) {
+      traceContainmentCurve(ctx, it.sx, it.sy, it.tx, it.ty, it.route);
+    }
+
+    directRails.forEach((rail) => {
+      const railX = rail[0].route?.spineX ?? rail[0].sx;
+      traceSpineRail(railX, rail[0].sy, rail);
+    });
+
+    if (canopyBus.length > 0 || canopyRails.size > 0) {
+      const refItem = canopyBus[0] ?? Array.from(canopyRails.values())[0][0];
+      const parentX = refItem.sx;
+      const parentY = refItem.sy;
+      const canopyY =
+        canopyBus[0]?.route?.rowBusY ??
+        canopyBus[0]?.route?.parentBusY ??
+        refItem.route?.parentBusY ??
+        (parentY + refItem.ty) / 2;
+
+      type Drop = { x: number; endRailY: number; bottomLimitY: number; rail?: TreeBucketItem[] };
+      const drops: Drop[] = [];
+
+      for (const b of canopyBus) {
+        drops.push({ x: b.tx, endRailY: b.ty, bottomLimitY: b.ty });
+      }
+      canopyRails.forEach((rail) => {
+        const sorted = [...rail].sort((a, b) => a.ty - b.ty);
+        const last = sorted[sorted.length - 1];
+        const rx = sorted[0].route?.spineX ?? sorted[0].sx;
+        const effR = Math.min(14, Math.max(4, (last.tx - rx) * 0.45));
+        drops.push({
+          x: rx,
+          endRailY: Math.max(canopyY, last.ty - effR),
+          bottomLimitY: last.ty,
+          rail: sorted,
+        });
+      });
+
+      drops.sort((a, b) => a.x - b.x);
+      if (drops.length === 1 && !drops[0].rail && Math.abs(drops[0].x - parentX) < 2) {
+        ctx.moveTo(parentX, parentY);
+        ctx.lineTo(drops[0].x, drops[0].endRailY);
+      } else if (drops.length > 0) {
+        if (canopyY > parentY + 1) {
+          ctx.moveTo(parentX, parentY);
+          ctx.lineTo(parentX, canopyY);
+        }
+        junctions.push([parentX, canopyY]);
+
+        const minDrop = drops[0];
+        const maxDrop = drops[drops.length - 1];
+        const barLeft = Math.min(parentX, minDrop.x);
+        const barRight = Math.max(parentX, maxDrop.x);
+
+        const roundLeft = minDrop.x < parentX - 1 && drops[0].x === barLeft;
+        const roundRight = maxDrop.x > parentX + 1 && maxDrop.x === barRight;
+        const rL = roundLeft
+          ? Math.min(r, Math.max(4, (minDrop.endRailY - canopyY) * 0.45), (parentX - minDrop.x) * 0.45)
+          : 0;
+        const rR = roundRight
+          ? Math.min(r, Math.max(4, (maxDrop.endRailY - canopyY) * 0.45), (maxDrop.x - parentX) * 0.45)
+          : 0;
+
+        const hStart = barLeft + rL;
+        const hEnd = barRight - rR;
+        if (hEnd > hStart + 0.5) {
+          ctx.moveTo(hStart, canopyY);
+          ctx.lineTo(hEnd, canopyY);
+        }
+
+        const finishRailArms = (rx: number, topY: number, sorted: TreeBucketItem[], skipVertical: boolean) => {
+          const last = sorted[sorted.length - 1];
+          const effR = Math.min(14, Math.max(4, (last.tx - rx) * 0.45));
+          const endRailY = Math.max(topY, last.ty - effR);
+          if (!skipVertical) {
+            ctx.moveTo(rx, topY);
+            ctx.lineTo(rx, endRailY);
+          }
+          ctx.quadraticCurveTo(rx, last.ty, Math.min(last.tx, rx + effR), last.ty);
+          ctx.lineTo(last.tx, last.ty);
+          for (let i = 0; i < sorted.length - 1; i++) {
+            const cur = sorted[i];
+            const curR = Math.min(effR, Math.max(4, cur.ty - canopyY));
+            ctx.moveTo(rx, cur.ty - curR);
+            ctx.quadraticCurveTo(rx, cur.ty, Math.min(cur.tx, rx + curR), cur.ty);
+            ctx.lineTo(cur.tx, cur.ty);
+          }
+        };
+
+        for (let i = 0; i < drops.length; i++) {
+          const d = drops[i];
+          if (i === 0 && roundLeft) {
+            ctx.moveTo(barLeft + rL, canopyY);
+            ctx.quadraticCurveTo(barLeft, canopyY, barLeft, canopyY + rL);
+            if (d.rail) {
+              ctx.lineTo(barLeft, Math.max(canopyY + rL, d.endRailY));
+              finishRailArms(barLeft, canopyY + rL, d.rail, true);
+            } else {
+              ctx.lineTo(barLeft, d.endRailY);
+            }
+          } else if (i === drops.length - 1 && roundRight) {
+            ctx.moveTo(barRight - rR, canopyY);
+            ctx.quadraticCurveTo(barRight, canopyY, barRight, canopyY + rR);
+            if (d.rail) {
+              ctx.lineTo(barRight, Math.max(canopyY + rR, d.endRailY));
+              finishRailArms(barRight, canopyY + rR, d.rail, true);
+            } else {
+              ctx.lineTo(barRight, d.endRailY);
+            }
+          } else {
+            if (d.rail) {
+              finishRailArms(d.x, canopyY, d.rail, false);
+            } else {
+              ctx.moveTo(d.x, canopyY);
+              ctx.lineTo(d.x, d.endRailY);
+            }
+            if (Math.abs(d.x - parentX) >= 2 && d.x > barLeft + 0.5 && d.x < barRight - 0.5) {
+              junctions.push([d.x, canopyY]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  return junctions;
 }
 
 function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
@@ -762,7 +978,7 @@ export default function ArchitectureCanvas({
           dashed: boolean;
           arrow: boolean;
           isContainment: boolean;
-          items: { sx: number; sy: number; tx: number; ty: number; route?: EdgeRouteHint }[];
+          items: { source: string; sx: number; sy: number; tx: number; ty: number; route?: EdgeRouteHint }[];
         }
       >();
       const topEdges: {
@@ -832,7 +1048,7 @@ export default function ArchitectureCanvas({
           };
           buckets.set(key, bucket);
         }
-        bucket.items.push({ sx, sy, tx, ty, route: e.route });
+        bucket.items.push({ source: e.source, sx, sy, tx, ty, route: e.route });
       }
 
       const drawEdgeLabelPill = (mx: number, my: number, label: string, color: string) => {
@@ -878,26 +1094,38 @@ export default function ArchitectureCanvas({
         ctx.strokeStyle = b.color;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        const minScreenPx = b.width >= 2.4 ? 1.9 : 1.5;
+        const minScreenPx = b.width >= 2.4 ? 1.85 : 1.35;
         const coreWidth = Math.max(b.width, minScreenPx * invZ);
         if (b.dashed && zoom >= 0.24) ctx.setLineDash([7, 5]);
         ctx.beginPath();
-        for (const item of b.items) {
-          if (b.isContainment) {
-            traceContainmentCurve(ctx, item.sx, item.sy, item.tx, item.ty, item.route);
-          } else {
+        let junctionDots: [number, number][] = [];
+        if (b.isContainment) {
+          junctionDots = traceDeduplicatedTreeBucket(ctx, b.items, 16);
+        } else {
+          for (const item of b.items) {
             drawCurvedSegment(item.sx, item.sy, item.tx, item.ty);
           }
         }
-        // Soft outer glow halo
-        ctx.lineWidth = coreWidth * 2.2;
-        ctx.globalAlpha = b.opacity * 0.14;
+        // Subtle outer glow
+        ctx.lineWidth = coreWidth * (b.isContainment ? 1.8 : 2.2);
+        ctx.globalAlpha = b.opacity * (b.isContainment ? 0.09 : 0.14);
         ctx.stroke();
 
-        // Silky luminous core curve
+        // Crisp 1x tree skeleton / curved core line
         ctx.lineWidth = coreWidth;
         ctx.globalAlpha = b.opacity;
         ctx.stroke();
+
+        if (junctionDots.length > 0 && zoom >= 0.18) {
+          ctx.fillStyle = b.color;
+          ctx.globalAlpha = Math.min(1, b.opacity + 0.18);
+          const jR = Math.min(5, Math.max(2.6, 2.8 * invZ));
+          for (const [jx, jy] of junctionDots) {
+            ctx.beginPath();
+            ctx.arc(jx, jy, jR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
 
         if (b.arrow && zoom >= 0.25 && b.items.length <= 500) {
           ctx.setLineDash([]);

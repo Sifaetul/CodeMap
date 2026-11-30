@@ -248,7 +248,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
 
     const totalCount = 1 + branchBoxes.reduce((acc, cb) => acc + cb.count, 0);
     const gapY = isRoot ? ROOT_GAP_Y : GAP_Y;
-    const maxRowW = isRoot ? 3400 : 2200;
+    const maxRowW = isRoot ? 4800 : 3200;
     const block = packBranchRow(branchBoxes, id, gapY, maxRowW, edgeRoutes);
     visiting.delete(id);
     const w = Math.max(selfW, block.w);
@@ -289,7 +289,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
     .map((n) => boxFor(n.id))
     .sort((a, b) => (a.id === 'project-root' ? -1 : b.id === 'project-root' ? 1 : b.count - a.count));
   const positions: Record<string, { x: number; y: number }> = {};
-  packBranchRow(roots, undefined, GAP_Y, 3600).place(0, 0, positions);
+  packBranchRow(roots, undefined, GAP_Y, 5200).place(0, 0, positions);
 
   folderRegions.sort((a, b) => a.depth - b.depth);
 
