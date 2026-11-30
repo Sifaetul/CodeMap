@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download } from 'lucide-react';
-import ArchitectureCanvas, { CanvasEdge, CanvasNode } from '@/components/ArchitectureCanvas';
+import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
 import GraphSearch, { SearchItem } from '@/components/GraphSearch';
@@ -12,17 +12,33 @@ import CodeViewer from '@/components/CodeViewer';
 
 const NODE_W = 220;
 const NODE_H = 64;
+const ROOT_W = 340;
+const ROOT_H = 92;
 const GAP_X = 48;
 const GAP_Y = 88;
+const ROOT_GAP_Y = 136;
+const SPINE_GUTTER = 30;
 
-type Box = { w: number; h: number; place: (x: number, y: number, out: Record<string, { x: number; y: number }>) => void };
+type Box = {
+  id: string;
+  w: number;
+  h: number;
+  count: number;
+  isFolder: boolean;
+  place: (x: number, y: number, out: Record<string, { x: number; y: number }>) => void;
+};
 
-// Packs child boxes into wrapped rows so the whole graph stays close to screen proportions
-// (a plain top-to-bottom tree becomes an extremely wide strip once a repo has hundreds of entities).
-const packRows = (boxes: Box[]) => {
-  const area = boxes.reduce((a, b) => a + (b.w + GAP_X) * (b.h + GAP_Y), 0);
+// Packs child boxes into wrapped rows and records orthogonal tree-bus routing hints
+// so folder-to-file connections branch neatly without crossing through sibling cards.
+const packRows = (
+  boxes: Box[],
+  parentId?: string,
+  gapY = GAP_Y,
+  edgeRoutes?: Record<string, EdgeRouteHint>
+) => {
+  const area = boxes.reduce((a, b) => a + (b.w + GAP_X) * (b.h + gapY), 0);
   const widest = boxes.reduce((m, b) => Math.max(m, b.w), 0);
-  const targetW = Math.max(widest, Math.sqrt(area * 2.6));
+  const targetW = Math.max(widest, Math.sqrt(area * 2.5));
   const rows: { items: Box[]; w: number; h: number }[] = [];
   let row = { items: [] as Box[], w: 0, h: 0 };
   boxes.forEach((b) => {
@@ -36,25 +52,43 @@ const packRows = (boxes: Box[]) => {
     row.items.push(b);
   });
   if (row.items.length) rows.push(row);
-  const w = rows.reduce((m, r) => Math.max(m, r.w), 0);
-  const h = rows.reduce((t, r, i) => t + r.h + (i ? GAP_Y : 0), 0);
+
+  const hasMultiRows = rows.length > 1;
+  const spinePad = hasMultiRows ? SPINE_GUTTER : 0;
+  const contentW = rows.reduce((m, r) => Math.max(m, r.w), 0);
+  const w = contentW + spinePad;
+  const h = rows.reduce((t, r, i) => t + r.h + (i ? gapY : 0), 0);
+
   const place = (x: number, y: number, out: Record<string, { x: number; y: number }>) => {
     let cy = y;
+    const spineX = hasMultiRows ? x + 10 : undefined;
+    const parentBusY = y - gapY * (hasMultiRows ? 0.62 : 0.45);
     rows.forEach((r) => {
-      let cx = x + (w - r.w) / 2;
+      let cx = x + spinePad + (contentW - r.w) / 2;
+      const rowBusY = cy - gapY * 0.42;
       r.items.forEach((b) => {
+        if (parentId && edgeRoutes) {
+          edgeRoutes[`${parentId}->${b.id}`] = {
+            spineX,
+            rowBusY: hasMultiRows ? rowBusY : parentBusY,
+            parentBusY,
+          };
+        }
         b.place(cx, cy, out);
         cx += b.w + GAP_X;
       });
-      cy += r.h + GAP_Y;
+      cy += r.h + gapY;
     });
   };
   return { w, h, place };
 };
 
-// Lays out the containment hierarchy (folder > file > module > function/class) only.
-// Call and import edges are drawn on top but never distort the layout.
+// Lays out the containment hierarchy (root > folder > file > module > function/class) only.
+// Call and import edges are drawn on top without distorting the tree layout.
 const getLayoutedNodes = (nodes: any[], edges: any[]) => {
+  const nodeById = new Map<string, any>();
+  nodes.forEach((n) => nodeById.set(n.id, n));
+
   const children: Record<string, string[]> = {};
   const hasParent = new Set<string>();
   const ids = new Set(nodes.map((n) => n.id));
@@ -64,33 +98,86 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
     hasParent.add(e.target);
   });
 
+  const edgeRoutes: Record<string, EdgeRouteHint> = {};
+  const folderRegions: FolderRegion[] = [];
   const visiting = new Set<string>();
+
   const boxFor = (id: string): Box => {
     visiting.add(id);
+    const node = nodeById.get(id);
+    const isRoot = Boolean(node?.data?.isRoot);
+    const isFolder = node?.data?.type === 'folder';
+    const selfW = isRoot ? ROOT_W : NODE_W;
+    const selfH = isRoot ? ROOT_H : NODE_H;
+    const gapY = isRoot ? ROOT_GAP_Y : GAP_Y;
+
     const kids = (children[id] || []).filter((k) => !visiting.has(k));
-    const self = (x: number, y: number, out: Record<string, { x: number; y: number }>) => { out[id] = { x, y }; };
+    const self = (x: number, y: number, out: Record<string, { x: number; y: number }>) => {
+      out[id] = { x, y };
+    };
     if (!kids.length) {
       visiting.delete(id);
-      return { w: NODE_W, h: NODE_H, place: self };
+      return { id, w: selfW, h: selfH, count: 1, isFolder, place: self };
     }
-    const block = packRows(kids.map(boxFor));
+
+    const childBoxes = kids.map(boxFor).sort((a, b) => {
+      if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.id.localeCompare(b.id);
+    });
+    const totalCount = 1 + childBoxes.reduce((acc, cb) => acc + cb.count, 0);
+    const block = packRows(childBoxes, id, gapY, edgeRoutes);
     visiting.delete(id);
-    const w = Math.max(NODE_W, block.w);
+    const w = Math.max(selfW, block.w);
+    const totalH = selfH + gapY + block.h;
+
     return {
+      id,
       w,
-      h: NODE_H + GAP_Y + block.h,
+      h: totalH,
+      count: totalCount,
+      isFolder,
       place: (x, y, out) => {
-        self(x + (w - NODE_W) / 2, y, out);
-        block.place(x + (w - block.w) / 2, y + NODE_H + GAP_Y, out);
+        self(x + (w - selfW) / 2, y, out);
+        block.place(x + (w - block.w) / 2, y + selfH + gapY, out);
+
+        if (isFolder) {
+          const fullPath = String(node?.data?.full_path || node?.data?.name || '');
+          const depth = fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+          if (depth <= 2) {
+            folderRegions.push({
+              id,
+              label: fullPath || node?.data?.name || 'folder',
+              depth,
+              x: x - 14,
+              y: y - 12,
+              w: w + 28,
+              h: totalH + 26,
+              color: depth === 1 ? '#a5b4fc' : '#5eead4',
+            });
+          }
+        }
       },
     };
   };
 
-  const roots = nodes.filter((n) => !hasParent.has(n.id)).map((n) => boxFor(n.id));
+  const roots = nodes
+    .filter((n) => !hasParent.has(n.id))
+    .map((n) => boxFor(n.id))
+    .sort((a, b) => (a.id === 'project-root' ? -1 : b.id === 'project-root' ? 1 : b.count - a.count));
   const positions: Record<string, { x: number; y: number }> = {};
   packRows(roots).place(0, 0, positions);
-  // Explicit size lets the minimap and fitView work for nodes that are not rendered yet
-  return nodes.map((n) => ({ ...n, width: NODE_W, height: NODE_H, position: positions[n.id] || { x: 0, y: 0 } }));
+
+  // Outer regions render underneath inner nested regions
+  folderRegions.sort((a, b) => a.depth - b.depth);
+
+  const layoutedNodes = nodes.map((n) => ({
+    ...n,
+    width: n.data?.isRoot ? ROOT_W : NODE_W,
+    height: n.data?.isRoot ? ROOT_H : NODE_H,
+    position: positions[n.id] || { x: 0, y: 0 },
+  }));
+  return { layoutedNodes, folderRegions, edgeRoutes };
 };
 
 const EDGE_COLORS: Record<string, string> = { call: '#5ad2ff', dependency: '#fde047', containment: '#8b93ff' };
@@ -99,6 +186,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const router = useRouter();
   const [nodes, setNodes] = useState<CanvasNode[]>([]);
   const [allEdges, setAllEdges] = useState<any[]>([]);
+  const [folderRegions, setFolderRegions] = useState<FolderRegion[]>([]);
+  const [edgeRoutes, setEdgeRoutes] = useState<Record<string, EdgeRouteHint>>({});
   const [loading, setLoading] = useState(true);
   const [loadingStage, setLoadingStage] = useState('Downloading graph...');
   const [showLayers, setShowLayers] = useState({ containment: true, call: false, dependency: false });
@@ -119,18 +208,26 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       if (!token) return router.push('/login');
       
       try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/graph`, {
-          headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store'
-        });
-        
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const [res, projRes] = await Promise.all([
+          fetch(`${apiBase}/api/projects/${params.id}/graph`, {
+            headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store'
+          }),
+          fetch(`${apiBase}/api/projects/${params.id}`, {
+            headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store'
+          }),
+        ]);
+
         if (res.ok) {
           const data = await res.json();
-          
+          const projData = projRes.ok ? await projRes.json() : null;
+          const projectTitle = projData?.name || 'Repository Root';
+
           setLoadingStage(`Building layout for ${data.nodes.length} nodes...`);
           // Let the loading message paint before the (synchronous) layout runs
           await new Promise((r) => setTimeout(r, 30));
 
-          const styledNodes = data.nodes.map((n: any) => {
+          const styledNodes: any[] = data.nodes.map((n: any) => {
             const rawLabel = typeof n.data?.label === 'string' ? n.data.label : '';
             const colonIdx = rawLabel.indexOf(':');
             const parsedType = colonIdx >= 0 ? rawLabel.slice(0, colonIdx).trim() : 'node';
@@ -146,9 +243,47 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             };
           });
 
-          setNodes(getLayoutedNodes(styledNodes, data.edges));
+          const rawEdges: any[] = [...data.edges];
+          if (styledNodes.length > 0) {
+            const targetSet = new Set(
+              rawEdges.filter((e) => e.type === 'containment').map((e) => e.target)
+            );
+            const topRoots = styledNodes.filter((n) => !targetSet.has(n.id));
+            const filesCount = styledNodes.filter((n) => n.data.type === 'file').length;
+            const entitiesCount = styledNodes.filter(
+              (n) => n.data.type !== 'file' && n.data.type !== 'folder'
+            ).length;
+            const foldersCount = styledNodes.filter((n) => n.data.type === 'folder').length;
+
+            styledNodes.unshift({
+              id: 'project-root',
+              type: 'root',
+              data: {
+                type: 'root',
+                name: projectTitle,
+                isRoot: true,
+                filesCount,
+                entitiesCount,
+                foldersCount,
+                full_path: '/',
+              },
+            });
+            topRoots.forEach((rootItem) => {
+              rawEdges.push({
+                id: `edge-contain-project-root-${rootItem.id}`,
+                source: 'project-root',
+                target: rootItem.id,
+                type: 'containment',
+              });
+            });
+          }
+
+          const layout = getLayoutedNodes(styledNodes, rawEdges);
+          setNodes(layout.layoutedNodes);
+          setFolderRegions(layout.folderRegions);
+          setEdgeRoutes(layout.edgeRoutes);
           setSearchItems(styledNodes.map((n: any) => ({ id: n.id, name: n.data.name, type: n.data.type })));
-          setAllEdges(data.edges);
+          setAllEdges(rawEdges);
         }
       } catch (err) {
         console.error(err);
@@ -213,9 +348,10 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         dashed: e.type === 'dependency',
         highlighted,
         arrow: !isStructure,
+        route: isStructure ? edgeRoutes[`${e.source}->${e.target}`] : undefined,
       };
     });
-  }, [allEdges, showLayers, selectedNodeId, impactReport]);
+  }, [allEdges, showLayers, selectedNodeId, impactReport, edgeRoutes]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
     setSelectedNodeId(nodeId);
@@ -223,6 +359,27 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     setActiveTab('overview');
     if (impactReport && impactReport.target_id !== nodeId && typeof impactReport.depths?.[nodeId] !== 'number') {
       setImpactReport(null);
+    }
+
+    if (nodeId === 'project-root') {
+      const rootNode = nodes.find((n) => n.id === 'project-root');
+      const childIds = new Set(
+        allEdges.filter((e) => e.source === 'project-root' && e.type === 'containment').map((e) => e.target)
+      );
+      const topChildren = nodes
+        .filter((n) => childIds.has(n.id))
+        .map((n) => ({ id: n.id, name: n.data.name, type: n.data.type }));
+      setEntityDetails({
+        name: rootNode?.data?.name || 'Repository Root',
+        type: 'repository',
+        file_path: '/',
+        start_line: 1,
+        end_line: rootNode?.data?.filesCount || 1,
+        callers: [],
+        callees: topChildren,
+        source_code: `// Repository overview: ${rootNode?.data?.filesCount ?? 0} files, ${rootNode?.data?.foldersCount ?? 0} folders, ${rootNode?.data?.entitiesCount ?? 0} entities.`,
+      });
+      return;
     }
 
     const token = localStorage.getItem('token');
@@ -236,7 +393,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     } catch(e) {
       console.error(e);
     }
-  }, [params.id, impactReport]);
+  }, [params.id, impactReport, nodes, allEdges]);
 
   const handleNodePositionChange = useCallback((nodeId: string, pos: { x: number; y: number }) => {
     setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, position: pos } : n)));
@@ -362,6 +519,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           <ArchitectureCanvas
             nodes={renderedNodes}
             edges={edges}
+            folderRegions={folderRegions}
             selectedNodeId={selectedNodeId}
             focusRequest={focusRequest}
             hasRightDrawer={Boolean(selectedNodeId)}
@@ -515,6 +673,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           )}
                         </div>
 
+                        {selectedNodeId !== 'project-root' && (
                         <div className="bg-gray-900/50 p-4 rounded-xl border border-gray-800/80 space-y-3">
                           <div className="flex items-center justify-between gap-2">
                             <div>
@@ -567,6 +726,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                             </div>
                           )}
                         </div>
+                        )}
 
                         <div>
                           <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-3 flex items-center gap-2">

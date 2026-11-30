@@ -18,8 +18,29 @@ export type CanvasNode = {
     pagerank?: number;
     ca?: number;
     ce?: number;
+    isRoot?: boolean;
+    filesCount?: number;
+    entitiesCount?: number;
+    foldersCount?: number;
     [key: string]: unknown;
   };
+};
+
+export type EdgeRouteHint = {
+  spineX?: number;
+  rowBusY: number;
+  parentBusY: number;
+};
+
+export type FolderRegion = {
+  id: string;
+  label: string;
+  depth: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
 };
 
 export type CanvasEdge = {
@@ -33,6 +54,7 @@ export type CanvasEdge = {
   dashed?: boolean;
   highlighted?: boolean;
   arrow?: boolean;
+  route?: EdgeRouteHint;
 };
 
 type Camera = { x: number; y: number; zoom: number };
@@ -40,6 +62,7 @@ type Camera = { x: number; y: number; zoom: number };
 type Props = {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  folderRegions?: FolderRegion[];
   selectedNodeId: string | null;
   focusRequest: { nodeId: string; nonce: number } | null;
   hasRightDrawer?: boolean;
@@ -57,6 +80,12 @@ const TYPE_STYLES: Record<
   string,
   { c1: string; c2: string; bgTop: string; bgBottom: string; rim: string; glow: string; pillBg: string; minimap: string }
 > = {
+  root: {
+    c1: '#6366f1', c2: '#fde68a',
+    bgTop: '#1c2254', bgBottom: '#0b102b',
+    rim: 'rgba(253, 230, 138, 0.65)', glow: 'rgba(129, 140, 248, 0.28)', pillBg: 'rgba(253, 230, 138, 0.16)',
+    minimap: '#fde68a',
+  },
   folder: {
     c1: '#d4a341', c2: '#fde68a',
     bgTop: '#1d1934', bgBottom: '#0d1124',
@@ -88,6 +117,93 @@ const TYPE_STYLES: Record<
     minimap: '#d8b4fe',
   },
 };
+
+function drawRoundedPolyline(ctx: CanvasRenderingContext2D, pts: [number, number][], r: number) {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1];
+    const [cx, cy] = pts[i];
+    const [nx, ny] = pts[i + 1];
+    const v1x = cx - px;
+    const v1y = cy - py;
+    const v2x = nx - cx;
+    const v2y = ny - cy;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 0.5 || len2 < 0.5) {
+      ctx.lineTo(cx, cy);
+      continue;
+    }
+    const rad = Math.min(r, len1 * 0.45, len2 * 0.45);
+    ctx.lineTo(cx - (v1x / len1) * rad, cy - (v1y / len1) * rad);
+    ctx.quadraticCurveTo(cx, cy, cx + (v2x / len2) * rad, cy + (v2y / len2) * rad);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last[0], last[1]);
+}
+
+function buildContainmentPoints(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  route?: EdgeRouteHint
+): [number, number][] {
+  if (Math.abs(sx - tx) < 2 && (!route || route.spineX === undefined)) {
+    return [[sx, sy], [tx, ty]];
+  }
+  if (route && typeof route.spineX === 'number') {
+    return [
+      [sx, sy],
+      [sx, route.parentBusY],
+      [route.spineX, route.parentBusY],
+      [route.spineX, route.rowBusY],
+      [tx, route.rowBusY],
+      [tx, ty],
+    ];
+  }
+  const busY = route ? route.rowBusY : (sy + ty) / 2;
+  return [
+    [sx, sy],
+    [sx, busY],
+    [tx, busY],
+    [tx, ty],
+  ];
+}
+
+function samplePolylinePoint(pts: [number, number][], t: number): [number, number] {
+  let total = 0;
+  const segLens: number[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLens.push(len);
+    total += len;
+  }
+  if (total <= 0.001) return pts[0];
+  let target = Math.max(0, Math.min(1, t)) * total;
+  for (let i = 0; i < segLens.length; i++) {
+    const len = segLens[i];
+    if (target <= len || i === segLens.length - 1) {
+      const frac = len > 0 ? target / len : 0;
+      return [
+        pts[i][0] + (pts[i + 1][0] - pts[i][0]) * frac,
+        pts[i][1] + (pts[i + 1][1] - pts[i][1]) * frac,
+      ];
+    }
+    target -= len;
+  }
+  return pts[pts.length - 1];
+}
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
 
 function edgeRelationLabel(edgeType: string): string {
   if (edgeType === 'call') return 'calls';
@@ -134,7 +250,19 @@ function drawTypeGlyph(ctx: CanvasRenderingContext2D, type: string, cx: number, 
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  if (type === 'folder') {
+  if (type === 'root') {
+    ctx.moveTo(cx, cy - 7);
+    ctx.lineTo(cx, cy + 1);
+    ctx.moveTo(cx - 6, cy + 5);
+    ctx.lineTo(cx - 6, cy + 1);
+    ctx.lineTo(cx + 6, cy + 1);
+    ctx.lineTo(cx + 6, cy + 5);
+    ctx.moveTo(cx, cy - 1);
+    ctx.lineTo(cx, cy + 6);
+    ctx.moveTo(cx - 3, cy - 5);
+    ctx.lineTo(cx, cy - 8);
+    ctx.lineTo(cx + 3, cy - 5);
+  } else if (type === 'folder') {
     ctx.moveTo(cx - 6, cy - 3);
     ctx.lineTo(cx - 2, cy - 3);
     ctx.lineTo(cx, cy - 1);
@@ -177,6 +305,7 @@ function drawTypeGlyph(ctx: CanvasRenderingContext2D, type: string, cx: number, 
 export default function ArchitectureCanvas({
   nodes,
   edges,
+  folderRegions = [],
   selectedNodeId,
   focusRequest,
   hasRightDrawer = false,
@@ -195,9 +324,12 @@ export default function ArchitectureCanvas({
   // Latest props in refs so RAF render loop never re-binds listeners
   const nodesRef = useRef<CanvasNode[]>(nodes);
   const edgesRef = useRef<CanvasEdge[]>(edges);
+  const regionsRef = useRef<FolderRegion[]>(folderRegions);
   const selectedRef = useRef<string | null>(selectedNodeId);
   const hasDrawerRef = useRef<boolean>(hasRightDrawer);
   const showMinimapRef = useRef<boolean>(showMinimap);
+
+  regionsRef.current = folderRegions;
 
   const nodeMapRef = useRef<Map<string, CanvasNode>>(new Map());
   const boundsRef = useRef({ minX: 0, minY: 0, maxX: 1000, maxY: 600 });
@@ -440,6 +572,48 @@ export default function ArchitectureCanvas({
       const nodeMap = nodeMapRef.current;
       const allEdges = edgesRef.current;
 
+      // Render visual Folder Group Backdrop Containers first so the directory hierarchy reads clearly
+      for (const reg of regionsRef.current) {
+        if (
+          reg.x + reg.w < visMinX ||
+          reg.x > visMaxX ||
+          reg.y + reg.h < visMinY ||
+          reg.y > visMaxY
+        ) {
+          continue;
+        }
+        if (reg.depth > 1 && zoom < 0.22) continue;
+        ctx.save();
+        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, 18);
+        ctx.fillStyle = reg.depth === 1 ? 'rgba(15, 23, 56, 0.34)' : 'rgba(19, 30, 68, 0.24)';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, (reg.depth === 1 ? 1.4 : 1.0) * invZ);
+        ctx.strokeStyle = reg.depth === 1 ? 'rgba(139, 147, 255, 0.24)' : 'rgba(94, 234, 212, 0.2)';
+        if (reg.depth > 1) ctx.setLineDash([7 * invZ, 5 * invZ]);
+        ctx.stroke();
+
+        // Corner folder badge tag
+        if (zoom >= 0.16) {
+          const tagFontPx = Math.min(28, Math.max(11, 10.5 * invZ));
+          ctx.setLineDash([]);
+          ctx.font = `700 ${tagFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+          const tagText = reg.label;
+          const tw = ctx.measureText(tagText).width;
+          const pw = tw + tagFontPx * 1.1;
+          const ph = tagFontPx * 1.45;
+          drawRoundRectPath(ctx, reg.x + 12, reg.y - ph * 0.45, pw, ph, ph * 0.35);
+          ctx.fillStyle = 'rgba(10, 15, 40, 0.92)';
+          ctx.fill();
+          ctx.lineWidth = Math.max(1, invZ);
+          ctx.strokeStyle = reg.color;
+          ctx.stroke();
+          ctx.fillStyle = reg.color;
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tagText, reg.x + 12 + tagFontPx * 0.55, reg.y + ph * 0.28);
+        }
+        ctx.restore();
+      }
+
       // Batch non-highlighted edges by visual style so 4,000+ edges stroke in a few GPU batches
       const buckets = new Map<
         string,
@@ -449,7 +623,8 @@ export default function ArchitectureCanvas({
           opacity: number;
           dashed: boolean;
           arrow: boolean;
-          segments: [number, number, number, number][];
+          isContainment: boolean;
+          items: { sx: number; sy: number; tx: number; ty: number; route?: EdgeRouteHint }[];
         }
       >();
       const topEdges: {
@@ -475,13 +650,12 @@ export default function ArchitectureCanvas({
         const sy = sNode.position.y + sh;
         const tx = tNode.position.x + tw / 2;
         const ty = tNode.position.y;
+        const minEx = Math.min(sx, tx, e.route?.spineX ?? sx);
+        const maxEx = Math.max(sx, tx);
+        const minEy = Math.min(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy);
+        const maxEy = Math.max(sy, ty);
 
-        if (
-          Math.max(sx, tx) < visMinX ||
-          Math.min(sx, tx) > visMaxX ||
-          Math.max(sy, ty) < visMinY ||
-          Math.min(sy, ty) > visMaxY
-        ) {
+        if (maxEx < visMinX || minEx > visMaxX || maxEy < visMinY || minEy > visMaxY) {
           continue;
         }
 
@@ -503,7 +677,8 @@ export default function ArchitectureCanvas({
           topEdges.push({ sx, sy, tx, ty, sColor, tColor, edge: { ...e, highlighted: true, opacity: 1 } });
           continue;
         }
-        const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}|${e.arrow ? 1 : 0}`;
+        const isCont = e.type === 'containment';
+        const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}|${e.arrow ? 1 : 0}|${isCont ? 1 : 0}`;
         let bucket = buckets.get(key);
         if (!bucket) {
           bucket = {
@@ -512,11 +687,12 @@ export default function ArchitectureCanvas({
             opacity: e.opacity,
             dashed: Boolean(e.dashed),
             arrow: Boolean(e.arrow),
-            segments: [],
+            isContainment: isCont,
+            items: [],
           };
           buckets.set(key, bucket);
         }
-        bucket.segments.push([sx, sy, tx, ty]);
+        bucket.items.push({ sx, sy, tx, ty, route: e.route });
       }
 
       const drawEdgeLabelPill = (mx: number, my: number, label: string, color: string) => {
@@ -566,8 +742,12 @@ export default function ArchitectureCanvas({
         const coreWidth = Math.max(b.width, minScreenPx * invZ);
         if (b.dashed && zoom >= 0.3) ctx.setLineDash([7, 5]);
         ctx.beginPath();
-        for (const [sx, sy, tx, ty] of b.segments) {
-          drawCurvedSegment(sx, sy, tx, ty);
+        for (const item of b.items) {
+          if (b.isContainment) {
+            drawRoundedPolyline(ctx, buildContainmentPoints(item.sx, item.sy, item.tx, item.ty, item.route), 12);
+          } else {
+            drawCurvedSegment(item.sx, item.sy, item.tx, item.ty);
+          }
         }
         // Soft fiber-optic outer glow pass
         ctx.lineWidth = coreWidth * 2.4;
@@ -579,12 +759,12 @@ export default function ArchitectureCanvas({
         ctx.globalAlpha = b.opacity;
         ctx.stroke();
 
-        if (b.arrow && zoom >= 0.25 && b.segments.length <= 500) {
+        if (b.arrow && zoom >= 0.25 && b.items.length <= 500) {
           ctx.setLineDash([]);
           const arrowSize = Math.min(20, Math.max(9.5, 9.5 * invZ));
-          for (const [sx, sy, tx, ty] of b.segments) {
-            const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
-            drawArrowhead(cx, cy, tx, ty, b.color, arrowSize);
+          for (const item of b.items) {
+            const [cx, cy] = curveControlTarget(item.sx, item.sy, item.tx, item.ty);
+            drawArrowhead(cx, cy, item.tx, item.ty, b.color, arrowSize);
           }
         }
         ctx.restore();
@@ -594,6 +774,9 @@ export default function ArchitectureCanvas({
 
       for (let edgeIdx = 0; edgeIdx < topEdges.length; edgeIdx++) {
         const { sx, sy, tx, ty, sColor, tColor, edge } = topEdges[edgeIdx];
+        const isCont = edge.type === 'containment';
+        const polyPts = isCont ? buildContainmentPoints(sx, sy, tx, ty, edge.route) : null;
+
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -601,20 +784,24 @@ export default function ArchitectureCanvas({
         edgeGrad.addColorStop(0, sColor);
         edgeGrad.addColorStop(1, tColor);
 
+        const traceTopPath = () => {
+          ctx.beginPath();
+          if (polyPts) drawRoundedPolyline(ctx, polyPts, 12);
+          else drawCurvedSegment(sx, sy, tx, ty);
+        };
+
         // Soft outer glow halo
         ctx.strokeStyle = edgeGrad;
         ctx.lineWidth = Math.max(edge.strokeWidth * 2.5, 7 * invZ);
         ctx.globalAlpha = 0.26;
-        ctx.beginPath();
-        drawCurvedSegment(sx, sy, tx, ty);
+        traceTopPath();
         ctx.stroke();
 
         // Bold crisp gradient core line
         ctx.lineWidth = Math.max(edge.strokeWidth, 3.2 * invZ);
         ctx.globalAlpha = edge.opacity;
         if (edge.dashed) ctx.setLineDash([8, 5]);
-        ctx.beginPath();
-        drawCurvedSegment(sx, sy, tx, ty);
+        traceTopPath();
         ctx.stroke();
 
         ctx.setLineDash([]);
@@ -629,16 +816,18 @@ export default function ArchitectureCanvas({
         ctx.arc(tx, ty, portR * 0.9, 0, Math.PI * 2);
         ctx.fill();
 
-        // Animated flow photon pulse along highlighted curves so direction pops effortlessly
+        // Animated flow photon pulse along highlighted curves or tree elbows
         if (hasActiveFlowRef.current) {
           const t = ((nowMs * 0.00048) + edgeIdx * 0.19) % 1;
-          const u = 1 - t;
           let px: number;
           let py: number;
-          if (zoom < 0.35 || Math.abs(tx - sx) < 4) {
+          if (polyPts) {
+            [px, py] = samplePolylinePoint(polyPts, t);
+          } else if (zoom < 0.35 || Math.abs(tx - sx) < 4) {
             px = sx + (tx - sx) * t;
             py = sy + (ty - sy) * t;
           } else {
+            const u = 1 - t;
             const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
             px = u * u * u * sx + 3 * u * u * t * sx + 3 * u * t * t * tx + t * t * t * tx;
             py = u * u * u * sy + 3 * u * u * t * (sy + dy) + 3 * u * t * t * (ty - dy) + t * t * t * ty;
@@ -665,11 +854,17 @@ export default function ArchitectureCanvas({
         ctx.restore();
       }
 
-      // Edge relation badges on highlighted edges + moderate zoom call/dependency edges
+      // Edge relation badges on highlighted edges
       if (topEdges.length > 0 && topEdges.length <= 28) {
         for (const { sx, sy, tx, ty, edge } of topEdges) {
           if (zoom >= 0.2 || edge.id === hovEdgeId) {
-            drawEdgeLabelPill((sx + tx) / 2, (sy + ty) / 2, edgeRelationLabel(edge.type), edge.color);
+            let lx = (sx + tx) / 2;
+            let ly = (sy + ty) / 2;
+            if (edge.type === 'containment') {
+              const pts = buildContainmentPoints(sx, sy, tx, ty, edge.route);
+              [lx, ly] = samplePolylinePoint(pts, 0.55);
+            }
+            drawEdgeLabelPill(lx, ly, edgeRelationLabel(edge.type), edge.color);
           }
         }
       }
@@ -748,7 +943,14 @@ export default function ArchitectureCanvas({
           ctx.fillStyle = palette.c2;
           ctx.fill();
 
-          if (
+          if (data.isRoot) {
+            const heroFontPx = Math.min(88, 16 * invZ);
+            ctx.font = `700 ${heroFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(fitText(ctx, data.name || 'Repository', nw * 1.4), nx + nw / 2, ny - heroFontPx * 0.9);
+          } else if (
             !data.dimmed &&
             (data.type === 'folder' || data.type === 'file' || isSelected || isHovered || impactDepth !== null)
           ) {
@@ -759,6 +961,96 @@ export default function ArchitectureCanvas({
               color: isSelected || impactDepth !== null ? borderColor : palette.c2,
             });
           }
+          ctx.restore();
+          continue;
+        }
+
+        // Flagship Elevated Repository Hero Root Card
+        if (data.isRoot) {
+          drawRoundRectPath(ctx, nx - 4, ny - 4, nw + 8, nh + 8, 20);
+          ctx.strokeStyle = 'rgba(129, 140, 248, 0.22)';
+          ctx.lineWidth = 8;
+          ctx.stroke();
+
+          drawRoundRectPath(ctx, nx, ny, nw, nh, 17);
+          const heroGrad = ctx.createLinearGradient(nx, ny, nx + nw, ny + nh);
+          heroGrad.addColorStop(0, '#1e245a');
+          heroGrad.addColorStop(0.55, '#13193f');
+          heroGrad.addColorStop(1, '#0b1029');
+          ctx.fillStyle = heroGrad;
+          ctx.fill();
+
+          const heroBloom = ctx.createRadialGradient(nx + 44, ny + nh / 2, 6, nx + 44, ny + nh / 2, 130);
+          heroBloom.addColorStop(0, 'rgba(253, 230, 138, 0.2)');
+          heroBloom.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = heroBloom;
+          ctx.fill();
+
+          ctx.lineWidth = isSelected || isHovered ? 2.8 : 2;
+          ctx.strokeStyle = isSelected ? '#fde68a' : palette.rim;
+          ctx.stroke();
+
+          const auroraBar = ctx.createLinearGradient(nx + 20, ny, nx + nw - 20, ny);
+          auroraBar.addColorStop(0, 'rgba(96, 165, 250, 0)');
+          auroraBar.addColorStop(0.25, '#8187ff');
+          auroraBar.addColorStop(0.5, '#fde68a');
+          auroraBar.addColorStop(0.75, '#5eead4');
+          auroraBar.addColorStop(1, 'rgba(94, 234, 212, 0)');
+          ctx.beginPath();
+          ctx.moveTo(nx + 20, ny + 1.5);
+          ctx.lineTo(nx + nw - 20, ny + 1.5);
+          ctx.strokeStyle = auroraBar;
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+
+          // Hero Emblem Icon
+          drawRoundRectPath(ctx, nx + 18, ny + 21, 50, 50, 13);
+          const heroIconGrad = ctx.createLinearGradient(nx + 18, ny + 21, nx + 68, ny + 71);
+          heroIconGrad.addColorStop(0, '#6366f1');
+          heroIconGrad.addColorStop(1, '#f59e0b');
+          ctx.fillStyle = heroIconGrad;
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          drawTypeGlyph(ctx, 'root', nx + 43, ny + 46);
+
+          // Pill badge
+          ctx.font = '700 10px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+          drawRoundRectPath(ctx, nx + 80, ny + 16, 108, 17, 5);
+          ctx.fillStyle = 'rgba(253, 230, 138, 0.16)';
+          ctx.fill();
+          ctx.fillStyle = '#fde68a';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('REPOSITORY ROOT', nx + 87, ny + 24.5);
+
+          // Bigger Bold Hero Font
+          const titleFontPx = Math.min(34, Math.max(21, 15.5 * invZ));
+          ctx.font = `700 ${titleFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+          ctx.fillStyle = '#ffffff';
+          ctx.textBaseline = 'top';
+          ctx.fillText(fitText(ctx, data.name || 'Repository', nw - 98), nx + 80, ny + 40);
+
+          if (typeof data.filesCount === 'number') {
+            const metaText = `${data.filesCount} files`;
+            ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
+            const mw = ctx.measureText(metaText).width + 14;
+            drawRoundRectPath(ctx, nx + nw - mw - 14, ny + 16, mw, 17, 5);
+            ctx.fillStyle = 'rgba(129, 140, 248, 0.2)';
+            ctx.fill();
+            ctx.fillStyle = '#c7d2fe';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(metaText, nx + nw - mw - 7, ny + 24.5);
+          }
+
+          ctx.fillStyle = '#070b1e';
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(nx + nw / 2, ny + nh, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
           ctx.restore();
           continue;
         }
@@ -1050,28 +1342,34 @@ export default function ArchitectureCanvas({
         const y1 = sNode.position.y + (sNode.height ?? DEFAULT_H);
         const x2 = tNode.position.x + (tNode.width ?? DEFAULT_W) / 2;
         const y2 = tNode.position.y;
-        if (
-          wx < Math.min(x1, x2) - thresh ||
-          wx > Math.max(x1, x2) + thresh ||
-          wy < Math.min(y1, y2) - thresh ||
-          wy > Math.max(y1, y2) + thresh
-        ) {
+        const minEx = Math.min(x1, x2, e.route?.spineX ?? x1);
+        const maxEx = Math.max(x1, x2);
+        const minEy = Math.min(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1);
+        const maxEy = Math.max(y1, y2);
+        if (wx < minEx - thresh || wx > maxEx + thresh || wy < minEy - thresh || wy > maxEy + thresh) {
           continue;
         }
-        // Sample 5 points along vertical cubic Bezier for accurate hit distance
-        const dy = Math.max(24, Math.abs(y2 - y1) * 0.45);
-        const cx1 = x1;
-        const cy1 = y1 + dy;
-        const cx2 = x2;
-        const cy2 = y2 - dy;
         let minD = Infinity;
-        for (let step = 0; step <= 6; step++) {
-          const t = step / 6;
-          const u = 1 - t;
-          const px = u * u * u * x1 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x2;
-          const py = u * u * u * y1 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y2;
-          const d = Math.hypot(wx - px, wy - py);
-          if (d < minD) minD = d;
+        if (e.type === 'containment') {
+          const pts = buildContainmentPoints(x1, y1, x2, y2, e.route);
+          for (let i = 0; i < pts.length - 1; i++) {
+            const d = distToSegment(wx, wy, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+            if (d < minD) minD = d;
+          }
+        } else {
+          const dy = Math.max(24, Math.abs(y2 - y1) * 0.45);
+          const cx1 = x1;
+          const cy1 = y1 + dy;
+          const cx2 = x2;
+          const cy2 = y2 - dy;
+          for (let step = 0; step <= 6; step++) {
+            const t = step / 6;
+            const u = 1 - t;
+            const px = u * u * u * x1 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x2;
+            const py = u * u * u * y1 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y2;
+            const d = Math.hypot(wx - px, wy - py);
+            if (d < minD) minD = d;
+          }
         }
         if (minD <= thresh && (!best || minD < best.dist)) {
           best = { edge: e, srcName: sNode.data.name, tgtName: tNode.data.name, dist: minD };
