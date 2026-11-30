@@ -12,6 +12,7 @@ export type CanvasNode = {
     type: string;
     name: string;
     dimmed?: boolean;
+    contextMuted?: boolean;
     showHealth?: boolean;
     impactDepth?: number | null;
     instability?: number;
@@ -160,25 +161,90 @@ function getEdgeAnchors(
   const sh = sNode.height ?? defaultH;
   const tw = tNode.width ?? defaultW;
   const th = tNode.height ?? defaultH;
-  if (edge.type === 'containment' && edge.route?.mode === 'spine') {
-    const useParentCenter = typeof edge.route.parentBusY === 'number';
+  if (edge.type === 'containment') {
+    if (edge.route?.mode === 'spine') {
+      const useParentCenter = typeof edge.route.parentBusY === 'number';
+      return {
+        sx: useParentCenter
+          ? sNode.position.x + sw / 2
+          : typeof edge.route.spineX === 'number'
+            ? edge.route.spineX
+            : sNode.position.x + 16,
+        sy: sNode.position.y + sh,
+        tx: tNode.position.x,
+        ty: tNode.position.y + th / 2,
+      };
+    }
     return {
-      sx: useParentCenter
-        ? sNode.position.x + sw / 2
-        : typeof edge.route.spineX === 'number'
-          ? edge.route.spineX
-          : sNode.position.x + 16,
+      sx: sNode.position.x + sw / 2,
       sy: sNode.position.y + sh,
-      tx: tNode.position.x,
-      ty: tNode.position.y + th / 2,
+      tx: tNode.position.x + tw / 2,
+      ty: tNode.position.y,
+    };
+  }
+
+  // Overlay edges (Imports / Calls): route off card sides cleanly so vertical stacks and
+  // horizontal columns never get sliced straight through by vertical lines.
+  const sCx = sNode.position.x + sw / 2;
+  const sCy = sNode.position.y + sh / 2;
+  const tCx = tNode.position.x + tw / 2;
+  const tCy = tNode.position.y + th / 2;
+  const dx = tCx - sCx;
+  const dy = tCy - sCy;
+
+  if (Math.abs(dx) < 95 && Math.abs(dy) > 70) {
+    return {
+      sx: sNode.position.x + sw,
+      sy: sCy,
+      tx: tNode.position.x + tw,
+      ty: tCy,
+    };
+  }
+  if (Math.abs(dx) >= Math.abs(dy) * 0.85) {
+    return {
+      sx: dx >= 0 ? sNode.position.x + sw : sNode.position.x,
+      sy: sCy,
+      tx: dx >= 0 ? tNode.position.x : tNode.position.x + tw,
+      ty: tCy,
     };
   }
   return {
-    sx: sNode.position.x + sw / 2,
-    sy: sNode.position.y + sh,
-    tx: tNode.position.x + tw / 2,
-    ty: tNode.position.y,
+    sx: sCx,
+    sy: dy >= 0 ? sNode.position.y + sh : sNode.position.y,
+    tx: tCx,
+    ty: dy >= 0 ? tNode.position.y : tNode.position.y + th,
   };
+}
+
+// Smooth directional arch for Calls & Imports (same-column edges bow gracefully right into the
+// open margin; cross-column edges arch oppositely by direction so A->B and B->A never collide).
+function getOverlayBezierPoints(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number
+): [number, number, number, number] {
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 2) return [sx, sy, tx, ty];
+
+  if (Math.abs(dx) < 85 && Math.abs(dy) > 70) {
+    const bow = Math.min(185, Math.max(58, dist * 0.34));
+    return [sx + bow, sy + dy * 0.25, tx + bow, ty - dy * 0.25];
+  }
+
+  const arch = Math.min(180, Math.max(26, dist * 0.17));
+  const nx = dy / dist;
+  const ny = -dx / dist;
+  const mx = (sx + tx) * 0.5 + nx * arch;
+  const my = (sy + ty) * 0.5 + ny * arch;
+  return [
+    sx + (mx - sx) * 0.65,
+    sy + (my - sy) * 0.65,
+    tx + (mx - tx) * 0.65,
+    ty + (my - ty) * 0.65,
+  ];
 }
 
 function getCollapsePillRect(
@@ -1263,10 +1329,11 @@ export default function ArchitectureCanvas({
           e.type === 'containment' &&
           (e.source === activeAnim!.highlightParentId || activeAnim!.highlightChildIds.has(e.target));
 
-        const minEx = Math.min(sx, tx, e.route?.spineX ?? sx);
-        const maxEx = Math.max(sx, tx, e.route?.spineX ?? sx);
-        const minEy = Math.min(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy);
-        const maxEy = Math.max(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy);
+        const bowPad = e.type === 'containment' ? 0 : 195;
+        const minEx = Math.min(sx, tx, e.route?.spineX ?? sx) - bowPad;
+        const maxEx = Math.max(sx, tx, e.route?.spineX ?? sx) + bowPad;
+        const minEy = Math.min(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy) - bowPad;
+        const maxEy = Math.max(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy) + bowPad;
 
         if (maxEx < visMinX || minEx > visMaxX || maxEy < visMinY || minEy > visMaxY) {
           continue;
@@ -1331,18 +1398,18 @@ export default function ArchitectureCanvas({
       };
 
       const curveControlTarget = (sx: number, sy: number, tx: number, ty: number): [number, number] => {
-        if (zoom < 0.14 || Math.abs(tx - sx) < 3) return [sx, sy];
-        const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
-        return [tx, ty - dy];
+        if (zoom < 0.14 || Math.hypot(tx - sx, ty - sy) < 4) return [sx, sy];
+        const [, , c2x, c2y] = getOverlayBezierPoints(sx, sy, tx, ty);
+        return [c2x, c2y];
       };
 
       const drawCurvedSegment = (sx: number, sy: number, tx: number, ty: number) => {
         ctx.moveTo(sx, sy);
-        if (zoom < 0.14 || Math.abs(tx - sx) < 3) {
+        if (zoom < 0.14 || Math.hypot(tx - sx, ty - sy) < 4) {
           ctx.lineTo(tx, ty);
         } else {
-          const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
-          ctx.bezierCurveTo(sx, sy + dy, tx, ty - dy, tx, ty);
+          const [c1x, c1y, c2x, c2y] = getOverlayBezierPoints(sx, sy, tx, ty);
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
         }
       };
 
@@ -1351,7 +1418,7 @@ export default function ArchitectureCanvas({
         ctx.strokeStyle = b.color;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        const minScreenPx = b.width >= 2.4 ? 1.85 : 1.35;
+        const minScreenPx = b.isContainment ? (b.width >= 2.4 ? 1.85 : 1.35) : 1.05;
         const coreWidth = Math.max(b.width, minScreenPx * invZ);
         if (b.dashed && zoom >= 0.24) ctx.setLineDash([7, 5]);
         ctx.beginPath();
@@ -1363,12 +1430,12 @@ export default function ArchitectureCanvas({
             drawCurvedSegment(item.sx, item.sy, item.tx, item.ty);
           }
         }
-        // Subtle outer glow
-        ctx.lineWidth = coreWidth * (b.isContainment ? 1.8 : 2.2);
-        ctx.globalAlpha = b.opacity * (b.isContainment ? 0.09 : 0.14);
+        // Subtle outer glow (kept ultra soft on passive background overlays to prevent visual noise)
+        ctx.lineWidth = coreWidth * (b.isContainment ? 1.8 : 1.9);
+        ctx.globalAlpha = b.opacity * (b.isContainment ? 0.09 : 0.07);
         ctx.stroke();
 
-        // Crisp 1x tree skeleton / curved core line
+        // Crisp 1x core line
         ctx.lineWidth = coreWidth;
         ctx.globalAlpha = b.opacity;
         ctx.stroke();
@@ -1384,9 +1451,9 @@ export default function ArchitectureCanvas({
           }
         }
 
-        if (b.arrow && zoom >= 0.25 && b.items.length <= 500) {
+        if (b.arrow && zoom >= 0.4 && b.items.length <= 160) {
           ctx.setLineDash([]);
-          const arrowSize = Math.min(20, Math.max(9.5, 9.5 * invZ));
+          const arrowSize = Math.min(16, Math.max(8, 8 * invZ));
           for (const item of b.items) {
             const [cx, cy] = curveControlTarget(item.sx, item.sy, item.tx, item.ty);
             drawArrowhead(cx, cy, item.tx, item.ty, b.color, arrowSize);
@@ -1447,12 +1514,12 @@ export default function ArchitectureCanvas({
           let py: number;
           if (isCont) {
             [px, py] = sampleContainmentCurvePoint(sx, sy, tx, ty, t, edge.route);
-          } else if (zoom < 0.14 || Math.abs(tx - sx) < 3) {
+          } else if (zoom < 0.14 || Math.hypot(tx - sx, ty - sy) < 4) {
             px = sx + (tx - sx) * t;
             py = sy + (ty - sy) * t;
           } else {
-            const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
-            [px, py] = evalCubicBezier(sx, sy, sx, sy + dy, tx, ty - dy, tx, ty, t);
+            const [c1x, c1y, c2x, c2y] = getOverlayBezierPoints(sx, sy, tx, ty);
+            [px, py] = evalCubicBezier(sx, sy, c1x, c1y, c2x, c2y, tx, ty, t);
           }
           const pulseR = Math.min(9, Math.max(3.6, 3.8 * invZ));
           ctx.fillStyle = tColor;
@@ -1485,8 +1552,8 @@ export default function ArchitectureCanvas({
             if (edge.type === 'containment') {
               [lx, ly] = sampleContainmentCurvePoint(sx, sy, tx, ty, 0.52, edge.route);
             } else {
-              const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
-              [lx, ly] = evalCubicBezier(sx, sy, sx, sy + dy, tx, ty - dy, tx, ty, 0.5);
+              const [c1x, c1y, c2x, c2y] = getOverlayBezierPoints(sx, sy, tx, ty);
+              [lx, ly] = evalCubicBezier(sx, sy, c1x, c1y, c2x, c2y, tx, ty, 0.5);
             }
             drawEdgeLabelPill(lx, ly, edgeRelationLabel(edge.type), edge.color);
           }
@@ -1601,6 +1668,7 @@ export default function ArchitectureCanvas({
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
+        else if (data.contextMuted && !isSelected && !isHovered && !isHoverNeighbor) ctx.globalAlpha = 0.58;
         else if (healthDim && !isSelected && !isHovered && !isHoverNeighbor) ctx.globalAlpha = 0.62;
         if (nAlpha < 0.999) ctx.globalAlpha *= nAlpha;
         if (nScale < 0.999) {
@@ -2067,10 +2135,11 @@ export default function ArchitectureCanvas({
         const tNode = map.get(e.target);
         if (!sNode || !tNode) continue;
         const { sx: x1, sy: y1, tx: x2, ty: y2 } = getEdgeAnchors(sNode, tNode, e, DEFAULT_W, DEFAULT_H);
-        const minEx = Math.min(x1, x2, e.route?.spineX ?? x1);
-        const maxEx = Math.max(x1, x2, e.route?.spineX ?? x1);
-        const minEy = Math.min(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1);
-        const maxEy = Math.max(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1);
+        const bowPad = e.type === 'containment' ? 0 : 195;
+        const minEx = Math.min(x1, x2, e.route?.spineX ?? x1) - bowPad;
+        const maxEx = Math.max(x1, x2, e.route?.spineX ?? x1) + bowPad;
+        const minEy = Math.min(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1) - bowPad;
+        const maxEy = Math.max(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1) + bowPad;
         if (wx < minEx - thresh || wx > maxEx + thresh || wy < minEy - thresh || wy > maxEy + thresh) {
           continue;
         }
@@ -2084,9 +2153,9 @@ export default function ArchitectureCanvas({
             prev = cur;
           }
         } else {
-          const dy = Math.max(36, Math.abs(y2 - y1) * 0.52);
-          for (let step = 0; step <= 8; step++) {
-            const [px, py] = evalCubicBezier(x1, y1, x1, y1 + dy, x2, y2 - dy, x2, y2, step / 8);
+          const [c1x, c1y, c2x, c2y] = getOverlayBezierPoints(x1, y1, x2, y2);
+          for (let step = 0; step <= 10; step++) {
+            const [px, py] = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, step / 10);
             const d = Math.hypot(wx - px, wy - py);
             if (d < minD) minD = d;
           }

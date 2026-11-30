@@ -587,20 +587,58 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         folderRegions: [] as FolderRegion[],
         edgeRoutes: {} as Record<string, EdgeRouteHint>,
         visibleIds: new Set<string>(),
+        typeMatchCount: 0,
       };
     }
-    const visibleRawNodes = rawNodes.filter((n) => {
-      let cur = hierarchyMeta.parentOf[n.id];
-      const guard = new Set<string>();
-      while (cur && !guard.has(cur)) {
-        guard.add(cur);
-        if (collapsedIds.has(cur) && hierarchyMeta.hasExpandable(cur)) {
-          return false;
+
+    let visibleRawNodes: CanvasNode[];
+    let typeMatchCount = 0;
+
+    if (typeFilter === 'class' || typeFilter === 'function') {
+      const kept = new Set<string>(['project-root']);
+      for (const n of rawNodes) {
+        if (n.data?.type === typeFilter) {
+          typeMatchCount += 1;
+          let cur: string | undefined = n.id;
+          const guard = new Set<string>();
+          while (cur && !guard.has(cur)) {
+            guard.add(cur);
+            kept.add(cur);
+            cur = hierarchyMeta.parentOf[cur];
+          }
         }
-        cur = hierarchyMeta.parentOf[cur];
       }
-      return true;
-    });
+      visibleRawNodes = rawNodes.filter((n) => kept.has(n.id));
+    } else if (typeFilter === 'file') {
+      const kept = new Set<string>(['project-root']);
+      for (const n of rawNodes) {
+        if (n.data?.type === 'file') {
+          typeMatchCount += 1;
+          let cur: string | undefined = n.id;
+          const guard = new Set<string>();
+          while (cur && !guard.has(cur)) {
+            guard.add(cur);
+            kept.add(cur);
+            cur = hierarchyMeta.parentOf[cur];
+          }
+        }
+      }
+      visibleRawNodes = rawNodes.filter((n) => kept.has(n.id));
+    } else {
+      visibleRawNodes = rawNodes.filter((n) => {
+        let cur = hierarchyMeta.parentOf[n.id];
+        const guard = new Set<string>();
+        while (cur && !guard.has(cur)) {
+          guard.add(cur);
+          if (collapsedIds.has(cur) && hierarchyMeta.hasExpandable(cur)) {
+            return false;
+          }
+          cur = hierarchyMeta.parentOf[cur];
+        }
+        return true;
+      });
+      typeMatchCount = visibleRawNodes.length;
+    }
 
     const visibleIds = new Set(visibleRawNodes.map((n) => n.id));
     const visibleContainment = allEdges.filter(
@@ -616,8 +654,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       ...n,
       data: {
         ...n.data,
-        hasChildren: hierarchyMeta.hasExpandable(n.id),
-        isCollapsed: collapsedIds.has(n.id),
+        hasChildren: typeFilter === 'all' && hierarchyMeta.hasExpandable(n.id),
+        isCollapsed: typeFilter === 'all' && collapsedIds.has(n.id),
         hiddenCount: hierarchyMeta.descendantCountOf[n.id] || 0,
       },
     }));
@@ -626,8 +664,9 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       folderRegions: layout.folderRegions,
       edgeRoutes: layout.edgeRoutes,
       visibleIds,
+      typeMatchCount,
     };
-  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId]);
+  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId, typeFilter]);
 
   // Compute aggregated coupling (Ca/Ce), instability, normalized centrality (0..100),
   // and clear traffic-light Health grades for EVERY node (Folders, Files, Classes, Functions).
@@ -742,7 +781,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           healthBadge: hm?.healthBadge,
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
-          dimmed: !matchesType || Boolean(impactReport && !isTarget && typeof depth !== 'number'),
+          contextMuted: typeFilter !== 'all' && !matchesType,
+          dimmed: Boolean(impactReport && !isTarget && typeof depth !== 'number'),
         },
       };
     });
@@ -826,21 +866,38 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       }
     }
 
+    const hasOverlayLayer = showLayers.call || showLayers.dependency;
     const result: CanvasEdge[] = [];
     grouped.forEach((g) => {
       if (!g.touchesSelected && !g.touchesImpact && !(showLayers as any)[g.type]) return;
       const isStructure = g.type === 'containment';
       const color = g.isImpact ? '#fb7185' : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
       const highlighted = g.isImpact || g.touchesSelected;
-      const base = isStructure ? 1.85 : Math.min(3.8, 2.4 + Math.log2(Math.max(1, g.weight)) * 0.4);
+      const base = isStructure
+        ? hasOverlayLayer
+          ? 1.45
+          : 1.85
+        : highlighted
+          ? Math.min(3.8, 2.5 + Math.log2(Math.max(1, g.weight)) * 0.4)
+          : 1.25;
       result.push({
         id: g.id,
         source: g.source,
         target: g.target,
         type: g.type,
         color,
-        strokeWidth: highlighted ? base + 1.5 : base,
-        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.28 : isStructure ? 0.68 : 0.9,
+        strokeWidth: highlighted ? Math.max(2.9, base + 1.4) : base,
+        opacity: highlighted
+          ? 1
+          : selectedNodeId || impactReport
+            ? isStructure
+              ? 0.24
+              : 0.14
+            : isStructure
+              ? hasOverlayLayer
+                ? 0.4
+                : 0.68
+              : 0.28,
         dashed: g.type === 'dependency',
         highlighted,
         arrow: !isStructure,
@@ -910,12 +967,23 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const handleSelectViewLevel = useCallback(
     (level: 'folders' | 'files' | 'all') => {
       setViewLevel(level);
+      setTypeFilter('all');
       setCollapsedIds(computeCollapsedForLevel(level, rawNodes, hierarchyMeta));
       setLastExpandedNodeId(null);
       clearDragState();
       setFitViewNonce((n) => n + 1);
     },
     [rawNodes, hierarchyMeta, clearDragState]
+  );
+
+  const handleSelectTypeFilter = useCallback(
+    (t: 'all' | 'file' | 'class' | 'function') => {
+      setTypeFilter(t);
+      setLastExpandedNodeId(null);
+      clearDragState();
+      setFitViewNonce((n) => n + 1);
+    },
+    [clearDragState]
   );
 
   const handleNodePositionChange = useCallback((nodeId: string, pos: { x: number; y: number }) => {
@@ -1205,7 +1273,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               {(['all', 'file', 'class', 'function'] as const).map((t) => (
                 <button
                   key={t}
-                  onClick={() => setTypeFilter(t)}
+                  onClick={() => handleSelectTypeFilter(t)}
                   className={`px-2 py-0.5 rounded-full capitalize ${typeFilter === t ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40' : 'text-gray-500 hover:text-gray-300'}`}
                 >
                   {t}
@@ -1248,6 +1316,37 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               <span className="flex items-center gap-1.5 text-slate-400" title="No outgoing or incoming call/import edges tracked">
                 <span className="w-2 h-2 rounded-full bg-slate-500" /> Static ({healthCounts.isolated})
               </span>
+            </div>
+          )}
+
+          {!showHealth && (showLayers.call || showLayers.dependency || typeFilter !== 'all') && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2.5 bg-gray-950/90 border border-gray-800 rounded-full px-3.5 py-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md">
+              {typeFilter !== 'all' && (
+                <span>
+                  {visibleGraph.typeMatchCount > 0 ? (
+                    <>
+                      Showing <strong className="text-white">{visibleGraph.typeMatchCount}</strong>{' '}
+                      <span className="capitalize">{typeFilter}</span>
+                      {visibleGraph.typeMatchCount === 1 ? '' : typeFilter === 'class' ? 'es' : 's'}
+                    </>
+                  ) : (
+                    <span className="text-amber-300">No {typeFilter} nodes found in this repository</span>
+                  )}
+                </span>
+              )}
+              {typeFilter !== 'all' && (showLayers.call || showLayers.dependency) && (
+                <span className="h-3 w-px bg-gray-800" />
+              )}
+              {(showLayers.call || showLayers.dependency) && (
+                <span className="text-slate-400">
+                  {showLayers.dependency && showLayers.call
+                    ? 'Calls & Imports'
+                    : showLayers.dependency
+                      ? 'Imports'
+                      : 'Calls'}{' '}
+                  active · Hover or click any card to highlight its links
+                </span>
+              )}
             </div>
           )}
         </div>
