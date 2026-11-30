@@ -94,7 +94,7 @@ def get_project_graph(
         })
 
     # 2. Entity Nodes with Centrality & Coupling Metrics
-    from apps.analyzer.algorithms import compute_pagerank, compute_coupling_metrics
+    from packages.shared.graph_algorithms import compute_pagerank, compute_coupling_metrics
     call_edges = [(str(c.caller_id), str(c.callee_id)) for c in calls if c.caller_id and c.callee_id]
     entity_id_strs = [str(ent.id) for ent in entities]
     pageranks = compute_pagerank(entity_id_strs, call_edges)
