@@ -2,10 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Sparkles, X } from 'lucide-react';
+import { Send, Sparkles, Trash2, X } from 'lucide-react';
 import ProjectPicker, { ProjectOption } from './ProjectPicker';
+import { clearChatHistory, fetchChatHistory, streamProjectChat } from '../lib/chatStream';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const WELCOME_MSG = {
+  role: 'ai' as const,
+  text: 'Hello! I am your CodeAtlas AI. You can ask me anything about this architecture.',
+};
 
 
 // Floating AI chat: a fixed button at the bottom-right that opens a chat window.
@@ -17,9 +22,7 @@ export default function ChatWidget({ projectId = null, contextEntityId = null }:
   const activeId = projectId ?? pickedId;
   // Chat state
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState<{role: 'user'|'ai', text: string}[]>([
-    { role: 'ai', text: 'Hello! I am your CodeAtlas AI. You can ask me anything about this architecture.' }
-  ]);
+  const [chatMessages, setChatMessages] = useState<{role: 'user'|'ai', text: string}[]>([WELCOME_MSG]);
   const [currentMessage, setCurrentMessage] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
@@ -37,53 +40,75 @@ export default function ChatWidget({ projectId = null, contextEntityId = null }:
   }, [projectId, isChatOpen, projects, pickedId]);
 
   useEffect(() => {
-    setChatMessages([{ role: 'ai', text: 'Hello! I am your CodeAtlas AI. You can ask me anything about this architecture.' }]);
+    setChatMessages([WELCOME_MSG]);
     if (!activeId) return;
-    const fetchHistory = async () => {
+    const load = async () => {
       const token = localStorage.getItem('token');
       if (!token) return;
       try {
-        const res = await fetch(`${API}/api/projects/${activeId}/chat/messages`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (res.ok) {
-          const history = await res.json();
-          if (history.length > 0) {
-            setChatMessages(history.map((m: any) => ({
-              role: m.role === 'user' ? 'user' : 'ai',
-              text: m.content
-            })));
-          }
+        const history = await fetchChatHistory(activeId, token);
+        if (history.length > 0) {
+          setChatMessages(history.map((m) => ({
+            role: m.role === 'user' ? 'user' : 'ai',
+            text: m.content,
+          })));
         }
       } catch (err) {
         console.error('Failed to load chat history', err);
       }
     };
-    fetchHistory();
+    load();
   }, [activeId]);
 
+  const handleClear = async () => {
+    if (!activeId || isTyping) return;
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    await clearChatHistory(activeId, token);
+    setChatMessages([WELCOME_MSG]);
+  };
+
   const sendMessage = async () => {
-    if (!currentMessage.trim() || !activeId) return;
-    const newMsg = currentMessage;
+    if (!currentMessage.trim() || !activeId || isTyping) return;
+    const newMsg = currentMessage.trim();
+    const token = localStorage.getItem('token') || '';
     setCurrentMessage('');
-    setChatMessages(prev => [...prev, { role: 'user', text: newMsg }]);
+    setChatMessages((prev) => [...prev, { role: 'user', text: newMsg }, { role: 'ai', text: '' }]);
     setIsTyping(true);
-    
+
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API}/api/projects/${activeId}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ message: newMsg, context_entity_id: contextEntityId })
+      let receivedAny = false;
+      const result = await streamProjectChat({
+        projectId: activeId,
+        message: newMsg,
+        token,
+        contextEntityId,
+        onToken: (chunk) => {
+          receivedAny = true;
+          setChatMessages((prev) => {
+            const updated = [...prev];
+            const last = updated[updated.length - 1];
+            if (last && last.role === 'ai') {
+              updated[updated.length - 1] = { ...last, text: last.text + chunk };
+            }
+            return updated;
+          });
+        },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setChatMessages(prev => [...prev, { role: 'ai', text: data.reply }]);
-      } else {
-        setChatMessages(prev => [...prev, { role: 'ai', text: 'Sorry, my neural link to the backend is currently offline.' }]);
+      if (!receivedAny && result.fullReply) {
+        setChatMessages((prev) => {
+          const updated = [...prev];
+          updated[updated.length - 1] = { role: 'ai', text: result.fullReply };
+          return updated;
+        });
       }
-    } catch(e) {
-      setChatMessages(prev => [...prev, { role: 'ai', text: 'Connection error while contacting AI core.' }]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Connection error while contacting AI core.';
+      setChatMessages((prev) => {
+        const updated = [...prev];
+        updated[updated.length - 1] = { role: 'ai', text: msg };
+        return updated;
+      });
     } finally {
       setIsTyping(false);
     }
@@ -135,9 +160,22 @@ export default function ChatWidget({ projectId = null, contextEntityId = null }:
                   </p>
                 </div>
               </div>
-              <button onClick={() => setIsChatOpen(false)} className="text-gray-400 hover:text-white transition-colors">
-                <X size={18} />
-              </button>
+              <div className="flex items-center gap-2">
+                {activeId && chatMessages.length > 1 && (
+                  <button
+                    onClick={handleClear}
+                    disabled={isTyping}
+                    title="Clear chat history"
+                    aria-label="Clear chat history"
+                    className="text-gray-400 hover:text-red-300 disabled:opacity-40 transition-colors"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
+                <button onClick={() => setIsChatOpen(false)} aria-label="Close chat" className="text-gray-400 hover:text-white transition-colors">
+                  <X size={18} />
+                </button>
+              </div>
             </div>
 
             {/* Project picker when the chat is opened outside a project */}
@@ -158,19 +196,22 @@ export default function ChatWidget({ projectId = null, contextEntityId = null }:
 
             {/* Chat Messages */}
             <div ref={scrollRef} className="flex-1 p-4 overflow-y-auto flex flex-col gap-4">
-              {chatMessages.map((msg, idx) => (
-                <motion.div 
-                  initial={{ opacity: 0, y: 5 }} 
-                  animate={{ opacity: 1, y: 0 }} 
-                  key={idx} 
-                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  <div className={`max-w-[85%] p-3 rounded-2xl text-sm leading-relaxed ${msg.role === 'user' ? 'bg-blue-600 text-white rounded-tr-sm' : 'bg-gray-800 text-gray-200 border border-gray-700 rounded-tl-sm'}`}>
-                    {msg.text}
-                  </div>
-                </motion.div>
-              ))}
-              {isTyping && (
+              {chatMessages.map((msg, idx) => {
+                if (msg.role === 'ai' && msg.text === '' && isTyping) return null;
+                return (
+                  <motion.div 
+                    initial={{ opacity: 0, y: 5 }} 
+                    animate={{ opacity: 1, y: 0 }} 
+                    key={idx} 
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div className={`max-w-[85%] p-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${msg.role === 'user' ? 'bg-blue-600 text-white rounded-tr-sm' : 'bg-gray-800 text-gray-200 border border-gray-700 rounded-tl-sm'}`}>
+                      {msg.text}
+                    </div>
+                  </motion.div>
+                );
+              })}
+              {isTyping && chatMessages[chatMessages.length - 1]?.text === '' && (
                 <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-start">
                   <div className="bg-gray-800 border border-gray-700 p-4 rounded-2xl rounded-tl-sm flex gap-1 items-center">
                     <div className="w-1.5 h-1.5 bg-purple-400 rounded-full animate-bounce"></div>
