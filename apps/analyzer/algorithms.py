@@ -4,6 +4,7 @@ from packages.shared.graph_algorithms import (
     compute_coupling_metrics,
     detect_dead_code,
     compute_blast_radius,
+    compute_cyclomatic_complexity,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "compute_coupling_metrics",
     "detect_dead_code",
     "compute_blast_radius",
+    "compute_cyclomatic_complexity",
 ]

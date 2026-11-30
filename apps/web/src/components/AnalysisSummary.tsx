@@ -20,6 +20,7 @@ type Summary = {
 
 const FINDING_META: Record<string, { label: string; tone: string; Icon: typeof Info }> = {
   CIRCULAR_DEPENDENCY: { label: 'Circular dependency', tone: 'bg-red-50 text-red-700 border-red-200', Icon: RefreshCcw },
+  HIGH_COMPLEXITY: { label: 'High complexity', tone: 'bg-amber-50 text-amber-800 border-amber-200', Icon: Info },
   DEAD_CODE: { label: 'Possibly unused', tone: 'bg-slate-50 text-slate-700 border-slate-200', Icon: Info },
 };
 

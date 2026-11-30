@@ -1,7 +1,7 @@
 import pytest
 from apps.analyzer.algorithms import (
     detect_cycles, compute_pagerank, compute_coupling_metrics,
-    detect_dead_code, compute_blast_radius
+    detect_dead_code, compute_blast_radius, compute_cyclomatic_complexity
 )
 
 def test_detect_cycles():
@@ -75,3 +75,20 @@ def test_compute_blast_radius_handles_transitive_and_cycles():
     assert res_shallow["total_impacted"] == 1
     assert res_shallow["direct_dependents"] == ["C"]
     assert res_shallow["transitive_dependents"] == []
+
+
+def test_compute_cyclomatic_complexity():
+    simple = "def f(x):\n    return x + 1"
+    assert compute_cyclomatic_complexity(simple) == 1
+
+    branchy = """def process(items):
+    for x in items:
+        if x > 0 and x < 10:
+            while x > 0:
+                if x == 2:
+                    break
+                x -= 1
+        elif x == 0:
+            pass
+    return True"""
+    assert compute_cyclomatic_complexity(branchy) >= 5

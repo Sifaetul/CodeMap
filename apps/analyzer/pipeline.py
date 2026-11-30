@@ -7,7 +7,7 @@ from apps.analyzer.scanner import RepositoryScanner
 from apps.analyzer.parsers import get_parser_for_path, detect_language
 from apps.analyzer.algorithms import (
     detect_cycles, compute_pagerank, compute_coupling_metrics,
-    detect_dead_code
+    detect_dead_code, compute_cyclomatic_complexity
 )
 import os
 import uuid
@@ -204,6 +204,20 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                     db.add(ClassEntity(id=ce.id))
                 elif ent["type"] == "function":
                     db.add(FunctionEntity(id=ce.id, is_async=False))
+
+                # Flag high cyclomatic complexity hotspots for maintainability insights
+                if ent["type"] in ("function", "method") and ent.get("start_line") and ent.get("end_line"):
+                    snippet_lines = content.splitlines()[ent["start_line"] - 1 : ent["end_line"]]
+                    complexity = compute_cyclomatic_complexity("\n".join(snippet_lines))
+                    if complexity >= 10:
+                        db.add(AnalysisFinding(
+                            snapshot_id=parsed_snapshot_uuid,
+                            type="HIGH_COMPLEXITY",
+                            severity="WARNING",
+                            description=f"Function '{ent['name']}' in {rel_path} has cyclomatic complexity {complexity}.",
+                            evidence={"file": rel_path, "entity": ent["name"], "complexity": complexity},
+                            confidence=0.95,
+                        ))
             
             parsed_results.append({
                 "file_id": file_record.id,

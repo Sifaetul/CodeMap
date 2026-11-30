@@ -1,5 +1,15 @@
+import re
 from typing import List, Dict, Set, Tuple, Any, Optional
 from collections import defaultdict, deque
+
+_COMPLEXITY_BRANCH_RE = re.compile(r'(\b(?:if|elif|for|while|except|catch|case)\b|&&|\|\|)')
+
+
+def compute_cyclomatic_complexity(source_snippet: str) -> int:
+    """Estimate McCabe cyclomatic complexity (base 1 + decision branch points)."""
+    if not source_snippet:
+        return 1
+    return 1 + len(_COMPLEXITY_BRANCH_RE.findall(source_snippet))
 
 
 def detect_cycles(edges: List[Tuple[str, str]]) -> List[List[str]]:
