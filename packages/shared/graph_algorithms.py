@@ -1,5 +1,5 @@
 from typing import List, Dict, Set, Tuple, Any, Optional
-from collections import defaultdict
+from collections import defaultdict, deque
 
 
 def detect_cycles(edges: List[Tuple[str, str]]) -> List[List[str]]:
@@ -161,3 +161,63 @@ def detect_dead_code(
         node for node in nodes
         if node not in has_incoming and node not in entrypoints
     ]
+
+
+def compute_blast_radius(
+    target_id: str,
+    edges: List[Tuple[str, str]],
+    max_depth: int = 5
+) -> Dict[str, Any]:
+    """
+    Computes the transitive change impact (blast radius) when `target_id` is modified.
+    Given edges `(dependent, dependency)`, traverses upstream reverse edges using BFS
+    up to `max_depth` hops, avoiding infinite loops on cycles.
+    """
+    if max_depth < 1:
+        max_depth = 1
+
+    reverse_adj: Dict[str, Set[str]] = defaultdict(set)
+    for caller, callee in edges:
+        if caller != callee:
+            reverse_adj[callee].add(caller)
+
+    depths: Dict[str, int] = {}
+    queue: deque[Tuple[str, int]] = deque([(target_id, 0)])
+    visited: Set[str] = {target_id}
+
+    while queue:
+        current, depth = queue.popleft()
+        if depth >= max_depth:
+            continue
+        for dependent in sorted(reverse_adj.get(current, set())):
+            if dependent not in visited:
+                visited.add(dependent)
+                next_depth = depth + 1
+                depths[dependent] = next_depth
+                queue.append((dependent, next_depth))
+
+    direct = sorted([nid for nid, d in depths.items() if d == 1])
+    transitive = sorted([nid for nid, d in depths.items() if d > 1])
+    total = len(depths)
+
+    if total >= 15:
+        risk_level = "CRITICAL"
+    elif total >= 6:
+        risk_level = "HIGH"
+    elif total >= 2:
+        risk_level = "MEDIUM"
+    else:
+        risk_level = "LOW"
+
+    return {
+        "target_id": target_id,
+        "max_depth": max_depth,
+        "total_impacted": total,
+        "direct_count": len(direct),
+        "transitive_count": len(transitive),
+        "risk_level": risk_level,
+        "direct_dependents": direct,
+        "transitive_dependents": transitive,
+        "depths": depths,
+    }
+

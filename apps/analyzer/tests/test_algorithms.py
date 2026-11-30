@@ -1,7 +1,7 @@
 import pytest
 from apps.analyzer.algorithms import (
     detect_cycles, compute_pagerank, compute_coupling_metrics,
-    detect_dead_code
+    detect_dead_code, compute_blast_radius
 )
 
 def test_detect_cycles():
@@ -47,3 +47,31 @@ def test_detect_dead_code():
     assert "orphan_func" in dead
     assert "used_helper" not in dead
     assert "entrypoint" not in dead
+
+
+def test_compute_blast_radius_handles_transitive_and_cycles():
+    # A -> B -> C -> Target, plus cycle X <-> B and unrelated Z
+    edges = [
+        ("C", "Target"),
+        ("B", "C"),
+        ("A", "B"),
+        ("X", "B"),
+        ("B", "X"),
+        ("Z", "Other"),
+    ]
+    res = compute_blast_radius("Target", edges, max_depth=5)
+    assert res["direct_dependents"] == ["C"]
+    assert res["depths"]["C"] == 1
+    assert res["depths"]["B"] == 2
+    assert res["depths"]["A"] == 3
+    assert res["depths"]["X"] == 3
+    assert "Z" not in res["depths"]
+    assert "Target" not in res["depths"]
+    assert res["total_impacted"] == 4
+    assert res["risk_level"] == "MEDIUM"
+
+    # Depth cap check
+    res_shallow = compute_blast_radius("Target", edges, max_depth=1)
+    assert res_shallow["total_impacted"] == 1
+    assert res_shallow["direct_dependents"] == ["C"]
+    assert res_shallow["transitive_dependents"] == []

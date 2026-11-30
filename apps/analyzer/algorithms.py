@@ -3,6 +3,7 @@ from packages.shared.graph_algorithms import (
     compute_pagerank,
     compute_coupling_metrics,
     detect_dead_code,
+    compute_blast_radius,
 )
 
 __all__ = [
@@ -10,4 +11,5 @@ __all__ = [
     "compute_pagerank",
     "compute_coupling_metrics",
     "detect_dead_code",
+    "compute_blast_radius",
 ]
