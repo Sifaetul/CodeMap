@@ -22,7 +22,7 @@ jobs:
     - name: Run tests
       run: |
         export PYTHONPATH=$PYTHONPATH:$(pwd)
-        pytest apps/api/tests/
+        pytest apps/api/tests/ apps/analyzer/tests/ tests/integration/
 
   test-frontend:
     runs-on: ubuntu-latest
