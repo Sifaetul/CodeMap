@@ -182,14 +182,17 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                 
             result = parser.parse(content, rel_path)
             
-            # Map entity names to their DB IDs for this file
+            # Map entity names (and qualified class.method scopes) to their DB IDs for this file
             entity_id_map = {}
+            qualified_entity_map = {}
+            class_id_map = {}
             
             for ent in result["entities"]:
+                parent_id = class_id_map.get(ent.get("scope"), module_ce.id) if ent.get("scope") else module_ce.id
                 ce = CodeEntity(
                     snapshot_id=parsed_snapshot_uuid,
                     file_id=file_record.id,
-                    parent_id=module_ce.id,
+                    parent_id=parent_id,
                     name=ent["name"],
                     type=ent["type"],
                     start_line=ent["start_line"],
@@ -197,16 +200,21 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                 )
                 db.add(ce)
                 db.flush()
-                entity_id_map[ent["name"]] = ce.id
+                # Preserve top-level / first-seen name lookup without clobbering across classes
+                if not ent.get("scope") or ent["name"] not in entity_id_map:
+                    entity_id_map[ent["name"]] = ce.id
+                if ent.get("qualified_name"):
+                    qualified_entity_map[ent["qualified_name"]] = ce.id
                 all_entity_ids.append(str(ce.id))
                 
                 if ent["name"] in ["main", "handler", "default", "App"]:
                     entrypoint_ids.add(str(ce.id))
 
                 if ent["type"] == "class":
+                    class_id_map[ent.get("qualified_name") or ent["name"]] = ce.id
                     db.add(ClassEntity(id=ce.id))
                 elif ent["type"] == "function":
-                    db.add(FunctionEntity(id=ce.id, is_async=False))
+                    db.add(FunctionEntity(id=ce.id, is_async=bool(ent.get("is_async", False))))
 
                 # Flag high cyclomatic complexity hotspots for maintainability insights
                 if ent["type"] in ("function", "method") and ent.get("start_line") and ent.get("end_line"):
@@ -228,6 +236,7 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                 "module_name": module_name,
                 "module_id": module_ce.id,
                 "entity_id_map": entity_id_map,
+                "qualified_entity_map": qualified_entity_map,
                 "imports": result["imports"],
                 "calls": result["calls"]
             })
@@ -276,18 +285,26 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
     for result_idx, file_result in enumerate(parsed_results):
         _report_progress(db, job, 72 + 18 * result_idx / total_results, "GRAPH_BUILDING")
         local_entity_map = file_result["entity_id_map"]
+        local_qualified_map = file_result.get("qualified_entity_map", {})
         imported_names = {imp["name"].split(".")[-1]: imp["name"] for imp in file_result["imports"]}
         
         for call in file_result["calls"]:
-            caller_id = local_entity_map.get(call["caller"])
+            caller_id = (
+                local_qualified_map.get(call.get("caller_qualified"))
+                or local_entity_map.get(call["caller"])
+            )
             if not caller_id:
                 continue
 
             callee_name = call["callee"]
             target_id = None
-            
+
+            # Step A0: Same-class qualified lookup for self/cls method calls
+            if call.get("is_self_call") and call.get("caller_scope"):
+                target_id = local_qualified_map.get(f"{call['caller_scope']}.{callee_name}")
+
             # Step A: Local scope resolution
-            if callee_name in local_entity_map:
+            if target_id is None and callee_name in local_entity_map:
                 target_id = local_entity_map[callee_name]
             
             # Step B: Explicit Import Resolution

@@ -44,3 +44,30 @@ def main():
     
     start_calls = [c["callee"] for c in calls if c["caller"] == "start"]
     assert "init" in start_calls
+
+
+def test_python_parser_scopes_duplicate_method_names():
+    code = """
+class FirstService:
+    def execute(self):
+        return self.helper()
+
+    def helper(self):
+        return 1
+
+class SecondService:
+    async def execute(self):
+        return 2
+"""
+    result = PythonParser().parse(code, "services.py")
+    qual_names = {e.get("qualified_name"): e for e in result["entities"]}
+    assert "FirstService.execute" in qual_names
+    assert "FirstService.helper" in qual_names
+    assert "SecondService.execute" in qual_names
+    assert qual_names["SecondService.execute"]["is_async"] is True
+
+    first_calls = [c for c in result["calls"] if c.get("caller_qualified") == "FirstService.execute"]
+    assert len(first_calls) == 1
+    assert first_calls[0]["callee"] == "helper"
+    assert first_calls[0]["is_self_call"] is True
+

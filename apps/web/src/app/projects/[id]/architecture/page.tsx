@@ -139,15 +139,21 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           // Let the loading message paint before the (synchronous) layout runs
           await new Promise((r) => setTimeout(r, 30));
 
-          const styledNodes = data.nodes.map((n: any) => ({
-            ...n,
-            type: 'custom',
-            data: {
-              ...n.data,
-              type: n.data.label.split(':')[0].trim(),
-              name: n.data.label.split(':')[1].trim()
-            }
-          }));
+          const styledNodes = data.nodes.map((n: any) => {
+            const rawLabel = typeof n.data?.label === 'string' ? n.data.label : '';
+            const colonIdx = rawLabel.indexOf(':');
+            const parsedType = colonIdx >= 0 ? rawLabel.slice(0, colonIdx).trim() : 'node';
+            const parsedName = colonIdx >= 0 ? rawLabel.slice(colonIdx + 1).trim() : rawLabel;
+            return {
+              ...n,
+              type: 'custom',
+              data: {
+                ...n.data,
+                type: n.data?.type || parsedType,
+                name: n.data?.name || parsedName,
+              },
+            };
+          });
 
           setNodes(getLayoutedNodes(styledNodes, data.edges));
           setSearchItems(styledNodes.map((n: any) => ({ id: n.id, name: n.data.name, type: n.data.type })));

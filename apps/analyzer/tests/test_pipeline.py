@@ -196,3 +196,60 @@ def test_pipeline_skips_db_content_above_max_stored_bytes():
         assert big_rec is not None and big_rec.content is None
         assert small_rec is not None and small_rec.content is not None
         db.close()
+
+
+def test_pipeline_disambiguates_same_file_class_methods():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with open(os.path.join(temp_dir, "services.py"), "w", encoding="utf-8") as f:
+            f.write("""
+class Alpha:
+    def process(self):
+        return self.run()
+
+    def run(self):
+        return 1
+
+class Beta:
+    def run(self):
+        return 2
+""")
+
+        db = TestingSessionLocal()
+        snapshot_id = str(uuid.uuid4())
+        job = AnalysisJob(id=uuid.uuid4(), snapshot_id=uuid.UUID(snapshot_id), status="PENDING")
+        db.add(job)
+        db.commit()
+
+        run_analysis_pipeline(db, snapshot_id, temp_dir, job)
+        assert job.status == "COMPLETED"
+
+        alpha_cls = db.query(CodeEntity).filter(
+            CodeEntity.snapshot_id == uuid.UUID(snapshot_id),
+            CodeEntity.name == "Alpha",
+        ).first()
+        beta_cls = db.query(CodeEntity).filter(
+            CodeEntity.snapshot_id == uuid.UUID(snapshot_id),
+            CodeEntity.name == "Beta",
+        ).first()
+        proc = db.query(CodeEntity).filter(
+            CodeEntity.snapshot_id == uuid.UUID(snapshot_id),
+            CodeEntity.name == "process",
+        ).first()
+        alpha_run = db.query(CodeEntity).filter(
+            CodeEntity.snapshot_id == uuid.UUID(snapshot_id),
+            CodeEntity.parent_id == alpha_cls.id,
+            CodeEntity.name == "run",
+        ).first()
+        beta_run = db.query(CodeEntity).filter(
+            CodeEntity.snapshot_id == uuid.UUID(snapshot_id),
+            CodeEntity.parent_id == beta_cls.id,
+            CodeEntity.name == "run",
+        ).first()
+
+        assert alpha_run is not None and beta_run is not None and alpha_run.id != beta_run.id
+        rel = db.query(CallRelationship).filter(
+            CallRelationship.snapshot_id == uuid.UUID(snapshot_id),
+            CallRelationship.caller_id == proc.id,
+        ).first()
+        assert rel is not None and rel.callee_id == alpha_run.id
+        db.close()
