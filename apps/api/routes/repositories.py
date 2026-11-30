@@ -1,9 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from typing import Optional
 from uuid import UUID
 import os
 
-from packages.shared.models import Project, User, Repository, RepositorySnapshot, AnalysisJob
+from packages.shared.models import (
+    AnalysisFinding,
+    AnalysisJob,
+    CodeEntity,
+    Project,
+    Repository,
+    RepositorySnapshot,
+    User,
+)
+from packages.shared.models.code_entity import File as RepoFile
+from packages.shared.models.relationship import CallRelationship, Dependency
 from apps.api.schemas.repository import GithubImportRequest, RepositoryResponse
 from apps.api.core.deps import get_db, get_current_user
 from packages.shared.utils.workspace import cleanup_workspace, get_workspace_dir
@@ -146,6 +158,130 @@ def list_project_snapshots(
         }
         for snap, repo, job in rows
     ]
+
+
+def _snapshot_metrics(db: Session, snapshot_id: UUID) -> dict:
+    return {
+        "files": db.query(func.count(RepoFile.id)).filter(RepoFile.snapshot_id == snapshot_id).scalar() or 0,
+        "entities": db.query(func.count(CodeEntity.id)).filter(CodeEntity.snapshot_id == snapshot_id).scalar() or 0,
+        "findings": db.query(func.count(AnalysisFinding.id)).filter(AnalysisFinding.snapshot_id == snapshot_id).scalar() or 0,
+        "calls": db.query(func.count(CallRelationship.id)).filter(CallRelationship.snapshot_id == snapshot_id).scalar() or 0,
+        "imports": db.query(func.count(Dependency.id)).filter(Dependency.snapshot_id == snapshot_id).scalar() or 0,
+    }
+
+
+@router.get("/{project_id}/snapshots/diff")
+def diff_project_snapshots(
+    project_id: UUID,
+    base_id: Optional[UUID] = Query(default=None),
+    head_id: Optional[UUID] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Compare two snapshots of a project (defaults to previous vs latest snapshot)."""
+    project = verify_project_access(project_id, db, current_user)
+
+    def _owned_snapshot(snap_uuid: UUID):
+        return (
+            db.query(RepositorySnapshot)
+            .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+            .filter(Repository.project_id == project.id, RepositorySnapshot.id == snap_uuid)
+            .first()
+        )
+
+    if base_id and head_id:
+        base_snap = _owned_snapshot(base_id)
+        head_snap = _owned_snapshot(head_id)
+        if not base_snap or not head_snap:
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+    else:
+        recent = (
+            db.query(RepositorySnapshot)
+            .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+            .outerjoin(AnalysisJob, AnalysisJob.snapshot_id == RepositorySnapshot.id)
+            .filter(Repository.project_id == project.id)
+            .order_by(RepositorySnapshot.created_at.desc())
+            .limit(2)
+            .all()
+        )
+        if len(recent) < 2:
+            return {"comparable": False, "detail": "At least two snapshots are required for a diff."}
+        head_snap, base_snap = recent[0], recent[1]
+
+    base_paths = {
+        row[0]
+        for row in db.query(RepoFile.path).filter(RepoFile.snapshot_id == base_snap.id).all()
+    }
+    head_paths = {
+        row[0]
+        for row in db.query(RepoFile.path).filter(RepoFile.snapshot_id == head_snap.id).all()
+    }
+
+    base_entities = {
+        (path, etype, name)
+        for path, etype, name in (
+            db.query(RepoFile.path, CodeEntity.type, CodeEntity.name)
+            .join(RepoFile, CodeEntity.file_id == RepoFile.id)
+            .filter(CodeEntity.snapshot_id == base_snap.id, CodeEntity.type != "module")
+            .all()
+        )
+    }
+    head_entities = {
+        (path, etype, name)
+        for path, etype, name in (
+            db.query(RepoFile.path, CodeEntity.type, CodeEntity.name)
+            .join(RepoFile, CodeEntity.file_id == RepoFile.id)
+            .filter(CodeEntity.snapshot_id == head_snap.id, CodeEntity.type != "module")
+            .all()
+        )
+    }
+
+    base_findings = {
+        (f.type, f.description)
+        for f in db.query(AnalysisFinding).filter(AnalysisFinding.snapshot_id == base_snap.id).all()
+    }
+    head_findings = {
+        (f.type, f.description)
+        for f in db.query(AnalysisFinding).filter(AnalysisFinding.snapshot_id == head_snap.id).all()
+    }
+
+    base_metrics = _snapshot_metrics(db, base_snap.id)
+    head_metrics = _snapshot_metrics(db, head_snap.id)
+    deltas = {key: head_metrics[key] - base_metrics[key] for key in base_metrics}
+
+    added_files = sorted(head_paths - base_paths)
+    removed_files = sorted(base_paths - head_paths)
+    added_entities = [
+        {"path": p, "type": t, "name": n}
+        for p, t, n in sorted(head_entities - base_entities)[:50]
+    ]
+    removed_entities = [
+        {"path": p, "type": t, "name": n}
+        for p, t, n in sorted(base_entities - head_entities)[:50]
+    ]
+    introduced_findings = [
+        {"type": t, "description": d}
+        for t, d in sorted(head_findings - base_findings)[:30]
+    ]
+    resolved_findings = [
+        {"type": t, "description": d}
+        for t, d in sorted(base_findings - head_findings)[:30]
+    ]
+
+    return {
+        "comparable": True,
+        "base_snapshot_id": str(base_snap.id),
+        "head_snapshot_id": str(head_snap.id),
+        "base_metrics": base_metrics,
+        "head_metrics": head_metrics,
+        "deltas": deltas,
+        "added_files": added_files[:50],
+        "removed_files": removed_files[:50],
+        "added_entities": added_entities,
+        "removed_entities": removed_entities,
+        "introduced_findings": introduced_findings,
+        "resolved_findings": resolved_findings,
+    }
 
 @router.post("/{project_id}/repositories/upload", response_model=RepositoryResponse)
 def upload_zip_repository(

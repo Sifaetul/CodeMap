@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ChevronRight, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, GitBranch, FileArchive, UploadCloud, FolderGit2, ExternalLink, Clock, CalendarDays, Download, RefreshCw } from 'lucide-react';
 import AnalysisSummary from '@/components/AnalysisSummary';
+import SnapshotHistoryCard from '@/components/SnapshotHistoryCard';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -416,6 +417,8 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
       {job?.status === 'COMPLETED' && !tracking && (
         <AnalysisSummary projectId={params.id} refreshKey={job.id} />
       )}
+
+      <SnapshotHistoryCard projectId={params.id} refreshKey={job?.id || ''} />
 
       <section className="card overflow-hidden">
         <div className="px-6 sm:px-8 pt-6 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200">
