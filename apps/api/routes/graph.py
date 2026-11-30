@@ -207,7 +207,13 @@ def get_entity_details(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid file UUID")
 
-        file_obj = db.query(File).filter(File.id == file_uuid).first()
+        file_obj = (
+            db.query(File)
+            .join(RepositorySnapshot, File.snapshot_id == RepositorySnapshot.id)
+            .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+            .filter(File.id == file_uuid, Repository.project_id == project.id)
+            .first()
+        )
         if not file_obj:
             raise HTTPException(status_code=404, detail="File not found")
 
@@ -241,7 +247,13 @@ def get_entity_details(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entity UUID")
 
-    ent = db.query(CodeEntity).filter(CodeEntity.id == parsed_entity_uuid).first()
+    ent = (
+        db.query(CodeEntity)
+        .join(RepositorySnapshot, CodeEntity.snapshot_id == RepositorySnapshot.id)
+        .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+        .filter(CodeEntity.id == parsed_entity_uuid, Repository.project_id == project.id)
+        .first()
+    )
     if not ent:
         raise HTTPException(status_code=404, detail="Entity not found")
         

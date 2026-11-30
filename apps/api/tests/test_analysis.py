@@ -1,7 +1,7 @@
 import pytest
 import uuid
 from packages.shared.models import (
-    User, Project, Repository, RepositorySnapshot, AnalysisFinding
+    User, Project, Repository, RepositorySnapshot, AnalysisFinding, AnalysisJob
 )
 
 def test_get_project_findings(client, db):
@@ -47,3 +47,33 @@ def test_get_project_findings(client, db):
     types = {f["type"] for f in findings}
     assert "DEAD_CODE" in types
     assert "CIRCULAR_DEPENDENCY" in types
+
+def test_job_status_ownership_isolation(client, db):
+    client.post("/api/auth/register", json={"email": "owner_job@example.com", "password": "password123"})
+    owner_token = client.post("/api/auth/login", data={"username": "owner_job@example.com", "password": "password123"}).json()["access_token"]
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    client.post("/api/auth/register", json={"email": "other_job@example.com", "password": "password123"})
+    other_token = client.post("/api/auth/login", data={"username": "other_job@example.com", "password": "password123"}).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+
+    proj_id = client.post("/api/projects", headers=owner_headers, json={"name": "SecretProj"}).json()["id"]
+    repo = Repository(project_id=uuid.UUID(proj_id), url="https://github.com/test/secret", source_type="github")
+    db.add(repo)
+    db.commit()
+
+    snapshot = RepositorySnapshot(repository_id=repo.id)
+    db.add(snapshot)
+    db.commit()
+
+    job = AnalysisJob(snapshot_id=snapshot.id, status="COMPLETED", progress="100%")
+    db.add(job)
+    db.commit()
+
+    # Owner can view job status
+    res_owner = client.get(f"/api/analysis/{job.id}", headers=owner_headers)
+    assert res_owner.status_code == 200
+
+    # Other user cannot view owner's job status
+    res_other = client.get(f"/api/analysis/{job.id}", headers=other_headers)
+    assert res_other.status_code == 404

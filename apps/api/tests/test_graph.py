@@ -110,3 +110,18 @@ def test_get_entity_details_with_file_node(client, db):
     assert file_data["type"] == "file"
     assert file_data["name"] == "main.py"
     assert len(file_data["callees"]) >= 1
+
+def test_entity_details_cross_project_isolation(client, db):
+    data = setup_test_project_and_snapshot(client, db)
+
+    # Second user with their own project tries to fetch User 1's file/entity via User 2's project ID
+    client.post("/api/auth/register", json={"email": "attacker@example.com", "password": "password123"})
+    tok2 = client.post("/api/auth/login", data={"username": "attacker@example.com", "password": "password123"}).json()["access_token"]
+    h2 = {"Authorization": f"Bearer {tok2}"}
+    p2_id = client.post("/api/projects", headers=h2, json={"name": "AttackerProj"}).json()["id"]
+
+    res_file = client.get(f"/api/projects/{p2_id}/entities/file-{data['file1_id']}", headers=h2)
+    assert res_file.status_code == 404
+
+    res_ent = client.get(f"/api/projects/{p2_id}/entities/{data['ent1_id']}", headers=h2)
+    assert res_ent.status_code == 404

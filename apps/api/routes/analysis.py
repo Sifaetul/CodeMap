@@ -12,7 +12,14 @@ router = APIRouter()
 
 @router.get("/{job_id}")
 def get_job_status(job_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    job = db.query(AnalysisJob).filter(AnalysisJob.id == job_id).first()
+    job = (
+        db.query(AnalysisJob)
+        .join(RepositorySnapshot, AnalysisJob.snapshot_id == RepositorySnapshot.id)
+        .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+        .join(Project, Repository.project_id == Project.id)
+        .filter(AnalysisJob.id == job_id, Project.user_id == current_user.id)
+        .first()
+    )
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
