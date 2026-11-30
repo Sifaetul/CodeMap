@@ -143,6 +143,24 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
     fetchProject();
   }, [params.id, router]);
 
+  const handleReanalyze = async () => {
+    setLoading(true);
+    setError('');
+    beginTracking();
+    const token = localStorage.getItem('token');
+    try {
+      const res = await fetch(`${API}/api/projects/${params.id}/repositories/reanalyze`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Re-analysis failed');
+      await finishRequest(true);
+    } catch (err: any) {
+      await finishRequest(false, err.message);
+    }
+  };
+
   const handleGithubImport = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -311,6 +329,11 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
             </div>
             {completed && (
               <div className="flex flex-wrap gap-2.5 shrink-0 self-start md:self-auto">
+                {job?.source_type === 'github' && (
+                  <button onClick={handleReanalyze} disabled={loading} className="btn btn-secondary" title="Re-clone and analyze latest commit">
+                    <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> Re-analyze
+                  </button>
+                )}
                 <button onClick={downloadZip} disabled={downloading} className="btn btn-secondary" title="Download all files of this project as a ZIP">
                   <Download size={16} /> {downloading ? 'Preparing…' : 'Download ZIP'}
                 </button>

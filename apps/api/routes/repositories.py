@@ -44,6 +44,35 @@ def verify_project_access(project_id: UUID, db: Session, user: User) -> Project:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
 
+def _enqueue_github_snapshot(db: Session, repo: Repository):
+    """Create a snapshot & job, clone the GitHub repo, and dispatch background analysis."""
+    snapshot = RepositorySnapshot(repository_id=repo.id)
+    db.add(snapshot)
+    db.commit()
+    db.refresh(snapshot)
+
+    job = AnalysisJob(snapshot_id=snapshot.id, status="PENDING", current_stage="DOWNLOADING", progress="5%")
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    workspace_dir = get_workspace_dir(str(snapshot.id))
+    try:
+        clone_repository(repo.url, workspace_dir)
+    except GitError as e:
+        db.delete(job)
+        db.delete(snapshot)
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(e))
+
+    job.current_stage = "QUEUED"
+    job.progress = "10%"
+    db.commit()
+
+    dispatch_analysis(str(job.id), str(snapshot.id), workspace_dir)
+    return snapshot, job
+
+
 @router.post("/{project_id}/repositories/github", response_model=RepositoryResponse)
 def import_github_repository(
     project_id: UUID,
@@ -63,33 +92,60 @@ def import_github_repository(
         db.commit()
         db.refresh(repo)
 
-    snapshot = RepositorySnapshot(repository_id=repo.id)
-    db.add(snapshot)
-    db.commit()
-    db.refresh(snapshot)
-
-    # Create the job first so the UI can show the download stage while it polls
-    job = AnalysisJob(snapshot_id=snapshot.id, status="PENDING", current_stage="DOWNLOADING", progress="5%")
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-
-    workspace_dir = get_workspace_dir(str(snapshot.id))
-    try:
-        clone_repository(request.url, workspace_dir)
-    except GitError as e:
-        db.delete(job)
-        db.delete(snapshot)
-        db.commit()
-        raise HTTPException(status_code=400, detail=str(e))
-
-    job.current_stage = "QUEUED"
-    job.progress = "10%"
-    db.commit()
-
-    dispatch_analysis(str(job.id), str(snapshot.id), workspace_dir)
-
+    _enqueue_github_snapshot(db, repo)
     return repo
+
+
+@router.post("/{project_id}/repositories/reanalyze", response_model=RepositoryResponse)
+def reanalyze_github_repository(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Clone and re-analyze the project's most recent GitHub repository without re-entering its URL."""
+    project = verify_project_access(project_id, db, current_user)
+    repo = (
+        db.query(Repository)
+        .filter(Repository.project_id == project.id, Repository.source_type == "github")
+        .order_by(Repository.created_at.desc())
+        .first()
+    )
+    if not repo:
+        raise HTTPException(status_code=404, detail="No GitHub repository found for this project")
+
+    _enqueue_github_snapshot(db, repo)
+    return repo
+
+
+@router.get("/{project_id}/snapshots")
+def list_project_snapshots(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List analysis snapshots and job statuses for a project."""
+    project = verify_project_access(project_id, db, current_user)
+    rows = (
+        db.query(RepositorySnapshot, Repository, AnalysisJob)
+        .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+        .outerjoin(AnalysisJob, AnalysisJob.snapshot_id == RepositorySnapshot.id)
+        .filter(Repository.project_id == project.id)
+        .order_by(RepositorySnapshot.created_at.desc())
+        .limit(20)
+        .all()
+    )
+    return [
+        {
+            "snapshot_id": str(snap.id),
+            "source": repo.url,
+            "source_type": repo.source_type,
+            "created_at": snap.created_at.isoformat() if snap.created_at else None,
+            "status": job.status if job else "UNKNOWN",
+            "stage": job.current_stage if job else None,
+            "progress": job.progress if job else None,
+        }
+        for snap, repo, job in rows
+    ]
 
 @router.post("/{project_id}/repositories/upload", response_model=RepositoryResponse)
 def upload_zip_repository(
