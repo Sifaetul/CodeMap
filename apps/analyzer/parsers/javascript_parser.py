@@ -1,5 +1,6 @@
 import re
 from typing import List, Dict, Any, Optional
+from apps.analyzer.parsers.brace_utils import find_closing_brace_line, extract_calls_in_entities
 
 class JavaScriptParser:
     """
@@ -97,7 +98,7 @@ class JavaScriptParser:
         for match in self.CLASS_PATTERN.finditer(file_content):
             class_name = match.group("name")
             start_line = file_content[:match.start()].count("\n") + 1
-            end_line = self._find_closing_brace_line(file_content, match.end() - 1, start_line)
+            end_line = find_closing_brace_line(file_content, match.end() - 1, start_line)
             
             entities.append({
                 "name": class_name,
@@ -111,7 +112,7 @@ class JavaScriptParser:
         for match in self.FUNC_DECL_PATTERN.finditer(file_content):
             func_name = match.group("name") or "anonymous"
             start_line = file_content[:match.start()].count("\n") + 1
-            end_line = self._find_closing_brace_line(file_content, match.end() - 1, start_line)
+            end_line = find_closing_brace_line(file_content, match.end() - 1, start_line)
             
             entities.append({
                 "name": func_name,
@@ -127,7 +128,7 @@ class JavaScriptParser:
             # Check if it has a body block
             if "{" in file_content[match.start():match.end() + 2]:
                 brace_pos = file_content.find("{", match.start())
-                end_line = self._find_closing_brace_line(file_content, brace_pos, start_line)
+                end_line = find_closing_brace_line(file_content, brace_pos, start_line)
             else:
                 end_line = start_line
 
@@ -142,56 +143,10 @@ class JavaScriptParser:
         entities.sort(key=lambda x: x["start_line"])
 
         # 5. Extract Calls within Entities
-        for ent in entities:
-            ent_start = ent["start_line"]
-            ent_end = ent["end_line"]
-            
-            # Slice entity content lines
-            ent_lines = lines[ent_start - 1 : ent_end]
-            ent_text = "\n".join(ent_lines)
-            
-            for call_match in self.CALL_PATTERN.finditer(ent_text):
-                callee = call_match.group("call")
-                if callee not in self.RESERVED_CALLS:
-                    rel_line = ent_text[:call_match.start()].count("\n")
-                    calls.append({
-                        "caller": ent["name"],
-                        "callee": callee,
-                        "line": ent_start + rel_line
-                    })
+        calls = extract_calls_in_entities(lines, entities, self.RESERVED_CALLS)
 
         return {
             "entities": entities,
             "imports": imports,
             "calls": calls
         }
-
-    def _find_closing_brace_line(self, content: str, open_brace_idx: int, start_line: int) -> int:
-        """Finds line number of matching closing brace accounting for strings and nesting."""
-        depth = 0
-        in_string = None
-        i = open_brace_idx
-        n = len(content)
-        
-        while i < n:
-            char = content[i]
-            
-            # Skip escapes inside strings
-            if in_string:
-                if char == '\\':
-                    i += 2
-                    continue
-                elif char == in_string:
-                    in_string = None
-            else:
-                if char in ("'", '"', '`'):
-                    in_string = char
-                elif char == '{':
-                    depth += 1
-                elif char == '}':
-                    depth -= 1
-                    if depth == 0:
-                        return content[:i].count("\n") + 1
-            i += 1
-            
-        return start_line + content[open_brace_idx:].count("\n")
