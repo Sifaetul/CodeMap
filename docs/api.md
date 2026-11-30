@@ -22,14 +22,16 @@ Base URL: `http://localhost:8000` (interactive Swagger docs at `/docs`). All end
 ## Repositories & Snapshots (`/api/projects/{project_id}`)
 - `POST /api/projects/{project_id}/repositories/github` — Validate GitHub URL, shallow-clone repo, and trigger analysis.
 - `POST /api/projects/{project_id}/repositories/reanalyze` — Re-clone and re-analyze latest GitHub repository.
-- `POST /api/projects/{project_id}/repositories/upload` — Upload `.zip` codebase archive for analysis.
+- `POST /api/projects/{project_id}/repositories/upload` — Upload `.zip` codebase archive for analysis (streaming size check + symlink/traversal rejection).
 - `GET /api/projects/{project_id}/snapshots` — List recent snapshots and job statuses.
+- `GET /api/projects/{project_id}/snapshots/diff` — Compare two snapshots (`base_id`, `head_id`, or latest pair) returning file, entity, and finding deltas.
 
 ## Analysis (`/api/analysis`)
 - `GET /api/analysis/{job_id}` — Poll specific analysis job status (ownership-enforced).
 - `GET /api/analysis/projects/{project_id}/latest-job` — Latest job progress and stage.
-- `GET /api/analysis/projects/{project_id}/summary` — Entity counts, language mix, and architectural findings.
+- `GET /api/analysis/projects/{project_id}/summary` — Entity, test/generated file, endpoint, and model counts plus language mix and findings.
 - `GET /api/analysis/projects/{project_id}/findings` — Detailed findings list (`CIRCULAR_DEPENDENCY`, `HIGH_COMPLEXITY`, `DEAD_CODE`).
+- `GET /api/analysis/projects/{project_id}/inventory` — Discovered `ApiEndpoint` routes and `DatabaseEntity` ORM models for latest completed snapshot.
 
 ## Graph, Impact & Search (`/api/projects/{project_id}`)
 - `GET /api/projects/{project_id}/graph` — Full node/edge graph annotated with `pagerank`, `ca`, `ce`, and `instability`.
