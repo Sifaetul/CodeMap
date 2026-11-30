@@ -18,6 +18,8 @@ export type CanvasNode = {
     pagerank?: number;
     ca?: number;
     ce?: number;
+    healthGrade?: 'healthy' | 'hotspot' | 'critical' | 'isolated';
+    healthBadge?: string;
     isRoot?: boolean;
     filesCount?: number;
     entitiesCount?: number;
@@ -1537,6 +1539,27 @@ export default function ArchitectureCanvas({
         const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
+        const healthGrade = data.healthGrade;
+
+        let healthAccent: string | null = null;
+        let healthAura: string | null = null;
+        let healthDim = false;
+        if (data.showHealth && !data.isRoot) {
+          if (healthGrade === 'critical' || (!healthGrade && instability >= 0.7)) {
+            healthAccent = '#fb7185';
+            healthAura = 'rgba(244, 63, 94, 0.34)';
+          } else if (healthGrade === 'hotspot' || (!healthGrade && pagerank >= 0.5)) {
+            healthAccent = '#fbbf24';
+            healthAura = 'rgba(245, 158, 11, 0.3)';
+          } else if (healthGrade === 'healthy') {
+            healthAccent = '#34d399';
+            healthAura = 'rgba(52, 211, 153, 0.24)';
+          } else {
+            healthAccent = '#64748b';
+            healthAura = 'rgba(100, 116, 139, 0.14)';
+            healthDim = true;
+          }
+        }
 
         let borderColor = palette.rim;
         let borderW = 1.35;
@@ -1567,18 +1590,18 @@ export default function ArchitectureCanvas({
           borderW = 1.9;
           auraColor = 'rgba(56, 189, 248, 0.3)';
           auraWidth = 4.5;
-        } else if (data.showHealth && data.type !== 'folder' && data.type !== 'file') {
-          if (instability >= 0.7) {
-            borderColor = 'rgba(251, 113, 133, 0.85)';
-            auraColor = 'rgba(251, 113, 133, 0.22)';
-          } else if (pagerank >= 0.5) {
-            borderColor = 'rgba(252, 211, 77, 0.85)';
-            auraColor = 'rgba(252, 211, 77, 0.22)';
-          }
+        } else if (healthAccent) {
+          borderColor = healthAccent;
+          borderW = healthDim ? 1.15 : 2.15;
+          auraColor = healthAura!;
+          auraWidth = healthDim ? 2 : 5.2;
         }
+
+        const accentRibbonColor = healthAccent && !isSelected && impactDepth === null ? healthAccent : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
+        else if (healthDim && !isSelected && !isHovered && !isHoverNeighbor) ctx.globalAlpha = 0.62;
         if (nAlpha < 0.999) ctx.globalAlpha *= nAlpha;
         if (nScale < 0.999) {
           const cx = nx + nw / 2;
@@ -1592,12 +1615,13 @@ export default function ArchitectureCanvas({
           drawRoundRectPath(ctx, nx, ny, nw, nh, 14);
           ctx.fillStyle = palette.bgTop;
           ctx.fill();
-          ctx.strokeStyle = isSelected || isHovered || impactDepth !== null ? borderColor : palette.rim;
-          ctx.lineWidth = (isSelected || isHovered ? 2.8 : 1.4) * invLine;
+          ctx.strokeStyle =
+            isSelected || isHovered || impactDepth !== null || healthAccent ? borderColor : palette.rim;
+          ctx.lineWidth = (isSelected || isHovered || (healthAccent && !healthDim) ? 2.6 : 1.4) * invLine;
           ctx.stroke();
 
           drawRoundRectPath(ctx, nx, ny, 20, nh, 10);
-          ctx.fillStyle = palette.c2;
+          ctx.fillStyle = accentRibbonColor;
           ctx.fill();
 
           if (data.isRoot) {
@@ -1740,7 +1764,7 @@ export default function ArchitectureCanvas({
         // Top specular laser highlight gradient
         const topLaser = ctx.createLinearGradient(nx + 16, ny, nx + nw - 16, ny);
         topLaser.addColorStop(0, 'rgba(255,255,255,0)');
-        topLaser.addColorStop(0.28, palette.c2);
+        topLaser.addColorStop(0.28, accentRibbonColor);
         topLaser.addColorStop(0.55, 'rgba(255,255,255,0.45)');
         topLaser.addColorStop(1, 'rgba(255,255,255,0)');
         ctx.beginPath();
@@ -1750,9 +1774,9 @@ export default function ArchitectureCanvas({
         ctx.lineWidth = 1.4;
         ctx.stroke();
 
-        // Left luminous type accent ribbon
+        // Left luminous type or health accent ribbon
         drawRoundRectPath(ctx, nx + 5, ny + 11, 3.8, nh - 22, 2);
-        ctx.fillStyle = palette.c2;
+        ctx.fillStyle = accentRibbonColor;
         ctx.fill();
 
         const collapsePill = getCollapsePillRect(nx, ny, nw, nh, data, zoom);
@@ -1761,7 +1785,7 @@ export default function ArchitectureCanvas({
           // Light/medium zoom: styled glow dot + crisp screen-readable typography
           ctx.beginPath();
           ctx.arc(nx + 21, ny + nh / 2, 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = palette.c2;
+          ctx.fillStyle = accentRibbonColor;
           ctx.fill();
           const fontPx = Math.min(26, Math.max(15, 11 * invZ));
           ctx.font = `600 ${fontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
@@ -1841,15 +1865,45 @@ export default function ArchitectureCanvas({
           ctx.fillStyle = pillFg;
           ctx.textBaseline = 'middle';
           ctx.fillText(`${impactDepth}h`, nx + nw - 28, ny + 18.5);
-        } else if (data.showHealth && data.type !== 'folder' && data.type !== 'file') {
-          const label = `PR ${Math.round(pagerank * 100)}`;
-          drawRoundRectPath(ctx, nx + nw - 46, ny + 10, 38, 17, 5);
-          ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        } else if (data.showHealth && !data.isRoot) {
+          const label =
+            data.healthBadge ||
+            (healthGrade === 'critical'
+              ? `RISK ${Math.round(instability * 100)}%`
+              : healthGrade === 'hotspot'
+                ? 'CORE HUB'
+                : healthGrade === 'healthy'
+                  ? 'HEALTHY'
+                  : 'STATIC');
+          const bgFill =
+            healthGrade === 'critical'
+              ? 'rgba(244, 63, 94, 0.24)'
+              : healthGrade === 'hotspot'
+                ? 'rgba(245, 158, 11, 0.24)'
+                : healthGrade === 'healthy'
+                  ? 'rgba(16, 185, 129, 0.22)'
+                  : 'rgba(100, 116, 139, 0.2)';
+          const fgColor =
+            healthGrade === 'critical'
+              ? '#fda4af'
+              : healthGrade === 'hotspot'
+                ? '#fcd34d'
+                : healthGrade === 'healthy'
+                  ? '#6ee7b7'
+                  : '#94a3b8';
+          ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+          const hw = Math.max(42, ctx.measureText(label).width + 12);
+          drawRoundRectPath(ctx, nx + nw - hw - 8, ny + 10, hw, 17, 5);
+          ctx.fillStyle = bgFill;
           ctx.fill();
-          ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
-          ctx.fillStyle = '#e2e8f0';
+          ctx.strokeStyle = healthAccent || fgColor;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = fgColor;
           ctx.textBaseline = 'middle';
-          ctx.fillText(label, nx + nw - 41, ny + 18.5);
+          ctx.textAlign = 'center';
+          ctx.fillText(label, nx + nw - hw / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
         } else if (ca > 0 || ce > 0) {
           const degLabel = `${ca}·${ce}`;
           ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';

@@ -629,6 +629,98 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     };
   }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId]);
 
+  // Compute aggregated coupling (Ca/Ce), instability, normalized centrality (0..100),
+  // and clear traffic-light Health grades for EVERY node (Folders, Files, Classes, Functions).
+  const healthByNodeId = useMemo(() => {
+    type HealthMetric = {
+      ca: number;
+      ce: number;
+      instability: number;
+      normPR: number;
+      healthGrade: 'healthy' | 'hotspot' | 'critical' | 'isolated';
+      healthBadge: string;
+    };
+    const out: Record<string, HealthMetric> = {};
+    if (!rawNodes.length) return out;
+
+    const ancCache = new Map<string, string[]>();
+    const getAncestors = (id: string): string[] => {
+      const hit = ancCache.get(id);
+      if (hit) return hit;
+      const chain: string[] = [];
+      let cur: string | undefined = id;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        if (cur !== 'project-root') chain.push(cur);
+        cur = hierarchyMeta.parentOf[cur];
+      }
+      ancCache.set(id, chain);
+      return chain;
+    };
+
+    const caMap = new Map<string, number>();
+    const ceMap = new Map<string, number>();
+    for (const e of allEdges) {
+      if (e.type !== 'call' && e.type !== 'dependency') continue;
+      const srcChain = getAncestors(e.source);
+      const tgtChain = getAncestors(e.target);
+      if (!srcChain.length || !tgtChain.length) continue;
+      const srcSet = new Set(srcChain);
+      const tgtSet = new Set(tgtChain);
+      for (const id of tgtChain) {
+        if (!srcSet.has(id)) caMap.set(id, (caMap.get(id) || 0) + 1);
+      }
+      for (const id of srcChain) {
+        if (!tgtSet.has(id)) ceMap.set(id, (ceMap.get(id) || 0) + 1);
+      }
+    }
+
+    // Roll up max entity PageRank + afferent pressure so folders/files also get normalized centrality
+    const rawScore = new Map<string, number>();
+    for (const n of rawNodes) {
+      if (n.id === 'project-root') continue;
+      const basePr = typeof n.data?.pagerank === 'number' ? n.data.pagerank : 0;
+      const ca = caMap.get(n.id) ?? (typeof n.data?.ca === 'number' ? n.data.ca : 0);
+      const score = basePr * 1000 + ca * 0.85;
+      for (const anc of getAncestors(n.id)) {
+        rawScore.set(anc, Math.max(rawScore.get(anc) || 0, score));
+      }
+    }
+    let peakScore = 0;
+    rawScore.forEach((v) => {
+      if (v > peakScore) peakScore = v;
+    });
+
+    for (const n of rawNodes) {
+      if (n.id === 'project-root') continue;
+      const ca = caMap.get(n.id) ?? (typeof n.data?.ca === 'number' ? n.data.ca : 0);
+      const ce = ceMap.get(n.id) ?? (typeof n.data?.ce === 'number' ? n.data.ce : 0);
+      const total = ca + ce;
+      const instability = total > 0 ? Number((ce / total).toFixed(2)) : 0;
+      const normPR = peakScore > 0 ? Math.min(100, Math.round(((rawScore.get(n.id) || 0) / peakScore) * 100)) : 0;
+
+      let healthGrade: HealthMetric['healthGrade'] = 'healthy';
+      let healthBadge = 'HEALTHY';
+      if (total === 0) {
+        healthGrade = 'isolated';
+        healthBadge = 'STATIC';
+      } else if ((instability >= 0.72 && ce >= 3) || (ca >= 6 && ce >= 6) || (normPR >= 75 && instability >= 0.6)) {
+        healthGrade = 'critical';
+        healthBadge = ca >= 6 && ce >= 6 && instability < 0.72 ? `COUPLED ${ca}·${ce}` : `RISK ${Math.round(instability * 100)}%`;
+      } else if (ca >= 4 || normPR >= 45) {
+        healthGrade = 'hotspot';
+        healthBadge = ca >= 4 ? `HUB · ${ca}in` : `PR ${normPR}`;
+      } else {
+        healthGrade = 'healthy';
+        healthBadge = 'HEALTHY';
+      }
+
+      out[n.id] = { ca, ce, instability, normPR, healthGrade, healthBadge };
+    }
+    return out;
+  }, [rawNodes, allEdges, hierarchyMeta]);
+
   const renderedNodes = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
     return visibleGraph.layoutedNodes.map((n) => {
@@ -636,18 +728,39 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       const basePos = dragState.manual[n.id] || n.position;
+      const hm = healthByNodeId[n.id];
       return {
         ...n,
         position: { x: basePos.x, y: basePos.y },
         data: {
           ...n.data,
+          ca: hm ? hm.ca : n.data?.ca,
+          ce: hm ? hm.ce : n.data?.ce,
+          instability: hm ? hm.instability : n.data?.instability,
+          pagerank: hm ? hm.normPR / 100 : n.data?.pagerank,
+          healthGrade: hm?.healthGrade,
+          healthBadge: hm?.healthBadge,
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
           dimmed: !matchesType || Boolean(impactReport && !isTarget && typeof depth !== 'number'),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, showHealth, impactReport, typeFilter]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, typeFilter]);
+
+  const healthCounts = useMemo(() => {
+    const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
+    if (!showHealth) return counts;
+    for (const n of renderedNodes) {
+      if (n.data?.isRoot) continue;
+      const g = n.data?.healthGrade;
+      if (g === 'critical') counts.critical += 1;
+      else if (g === 'hotspot') counts.hotspot += 1;
+      else if (g === 'healthy') counts.healthy += 1;
+      else counts.isolated += 1;
+    }
+    return counts;
+  }, [renderedNodes, showHealth]);
 
   // Structure edges render for visible containment nodes; Calls & Imports automatically remap
   // collapsed internal functions onto their nearest visible File or Folder card (deduplicated).
@@ -872,10 +985,23 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndoMove, handleRedoMove]);
 
-  const selectedNodeData = useMemo(
-    () => rawNodes.find((n) => n.id === selectedNodeId)?.data ?? null,
-    [rawNodes, selectedNodeId]
-  );
+  const selectedNodeData = useMemo(() => {
+    if (!selectedNodeId) return null;
+    const raw = rawNodes.find((n) => n.id === selectedNodeId)?.data;
+    if (!raw) return null;
+    const hm = healthByNodeId[selectedNodeId];
+    return hm
+      ? {
+          ...raw,
+          ca: hm.ca,
+          ce: hm.ce,
+          instability: hm.instability,
+          pagerank: hm.normPR,
+          healthGrade: hm.healthGrade,
+          healthBadge: hm.healthBadge,
+        }
+      : raw;
+  }, [rawNodes, selectedNodeId, healthByNodeId]);
 
   const runImpactSimulation = useCallback(async () => {
     if (!selectedNodeId) return;
@@ -1105,6 +1231,25 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             )}
             <span className="text-gray-500 pl-1 hidden 2xl:inline">Hover to trace · Click + to expand</span>
           </div>
+
+          {showHealth && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 bg-gray-950/92 border border-amber-400/30 rounded-full px-3.5 py-1 text-[11px] shadow-lg backdrop-blur-md">
+              <span className="text-amber-200 font-semibold">Health</span>
+              <span className="h-3 w-px bg-gray-800" />
+              <span className="flex items-center gap-1.5 text-rose-300" title="High instability (Ce >= 3) or heavy two-way coupling">
+                <span className="w-2 h-2 rounded-full bg-rose-400" /> Fragile ({healthCounts.critical})
+              </span>
+              <span className="flex items-center gap-1.5 text-amber-300" title="Core dependency hub with high incoming usage / PageRank">
+                <span className="w-2 h-2 rounded-full bg-amber-400" /> Core Hub ({healthCounts.hotspot})
+              </span>
+              <span className="flex items-center gap-1.5 text-emerald-300" title="Stable coupling and healthy call/import links">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" /> Healthy ({healthCounts.healthy})
+              </span>
+              <span className="flex items-center gap-1.5 text-slate-400" title="No outgoing or incoming call/import edges tracked">
+                <span className="w-2 h-2 rounded-full bg-slate-500" /> Static ({healthCounts.isolated})
+              </span>
+            </div>
+          )}
         </div>
 
         <AnimatePresence>
@@ -1186,7 +1331,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           {selectedNodeData && typeof selectedNodeData.pagerank === 'number' && (
                             <div className="mt-4 pt-3 border-t border-gray-800/80 grid grid-cols-4 gap-2 text-center">
                               <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
-                                <div className="text-[10px] text-gray-500 uppercase">PageRank</div>
+                                <div className="text-[10px] text-gray-500 uppercase">Score / PR</div>
                                 <div className="text-xs font-mono font-semibold text-amber-300 mt-0.5">{selectedNodeData.pagerank}</div>
                               </div>
                               <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
