@@ -8,6 +8,42 @@ from packages.shared.models import (
 from packages.shared.utils.workspace import get_workspace_dir, read_snapshot_file
 from packages.shared.ai.search import hybrid_code_search
 
+
+def collect_snapshot_documents(db: Session, snapshot_id: uuid.UUID) -> List[Dict[str, Any]]:
+    """Build searchable code documents (name, path, line span, snippet) for a snapshot."""
+    all_entities = db.query(CodeEntity).filter(CodeEntity.snapshot_id == snapshot_id).all()
+    all_files = {
+        f.id: f
+        for f in db.query(File).filter(File.snapshot_id == snapshot_id).all()
+    }
+    ws_dir = get_workspace_dir(str(snapshot_id))
+
+    docs: List[Dict[str, Any]] = []
+    for e in all_entities:
+        f_obj = all_files.get(e.file_id)
+        snippet = ""
+        if f_obj:
+            text = f_obj.content
+            if text is None:
+                try:
+                    text = read_snapshot_file(f_obj, ws_dir)
+                except Exception:
+                    text = None
+            if text and e.start_line and e.end_line:
+                snippet = "\n".join(text.splitlines()[e.start_line - 1 : min(e.end_line, e.start_line + 25)])
+            elif text:
+                snippet = text[:800]
+        docs.append({
+            "id": str(e.id),
+            "name": e.name,
+            "type": e.type,
+            "path": f_obj.path if f_obj else "",
+            "start_line": e.start_line,
+            "end_line": e.end_line,
+            "snippet": snippet,
+        })
+    return docs
+
 def retrieve_architecture_context(
     db: Session,
     snapshot_id: uuid.UUID,
@@ -103,37 +139,7 @@ def retrieve_architecture_context(
                 pass
 
     # 3. Retrieve relevant entities using TF-IDF hybrid search over names, paths, and code snippets
-    all_entities = db.query(CodeEntity).filter(CodeEntity.snapshot_id == snapshot_id).all()
-    all_files = {
-        f.id: f
-        for f in db.query(File).filter(File.snapshot_id == snapshot_id).all()
-    }
-    ws_dir = get_workspace_dir(str(snapshot_id))
-
-    search_docs = []
-    for e in all_entities:
-        f_obj = all_files.get(e.file_id)
-        snippet = ""
-        if f_obj:
-            text = f_obj.content
-            if text is None:
-                try:
-                    text = read_snapshot_file(f_obj, ws_dir)
-                except Exception:
-                    text = None
-            if text and e.start_line and e.end_line:
-                snippet = "\n".join(text.splitlines()[e.start_line - 1 : min(e.end_line, e.start_line + 25)])
-            elif text:
-                snippet = text[:800]
-        search_docs.append({
-            "id": str(e.id),
-            "name": e.name,
-            "type": e.type,
-            "path": f_obj.path if f_obj else "",
-            "start_line": e.start_line,
-            "snippet": snippet,
-        })
-
+    search_docs = collect_snapshot_documents(db, snapshot_id)
     ranked = hybrid_code_search(query, search_docs, top_k=6)
     context["related_entities"] = [
         {
