@@ -9,6 +9,52 @@ const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 type Me = { email: string };
 
+type CachedMe = { token: string; me: Me | null };
+let cachedUserEntry: CachedMe | null = null;
+let inFlightUserFetch: { token: string; promise: Promise<Me | null> } | null = null;
+
+function clearCachedUser() {
+  cachedUserEntry = null;
+  inFlightUserFetch = null;
+}
+
+async function fetchCurrentUserShared(
+  token: string
+): Promise<{ me: Me | null; unauthorized: boolean }> {
+  if (cachedUserEntry && cachedUserEntry.token === token) {
+    return { me: cachedUserEntry.me, unauthorized: false };
+  }
+  if (!inFlightUserFetch || inFlightUserFetch.token !== token) {
+    const promise = fetch(`${API}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(async (res) => {
+      if (res.status === 401) {
+        throw new Error('UNAUTHORIZED');
+      }
+      if (!res.ok) return null;
+      return (await res.json()) as Me;
+    });
+    inFlightUserFetch = { token, promise };
+  }
+  try {
+    const data = await inFlightUserFetch.promise;
+    if (data) {
+      cachedUserEntry = { token, me: data };
+    }
+    return { me: data, unauthorized: false };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'UNAUTHORIZED') {
+      clearCachedUser();
+      return { me: null, unauthorized: true };
+    }
+    return { me: null, unauthorized: false };
+  } finally {
+    if (inFlightUserFetch?.token === token) {
+      inFlightUserFetch = null;
+    }
+  }
+}
+
 export function useCurrentUser() {
   const router = useRouter();
   const pathname = usePathname();
@@ -16,22 +62,27 @@ export function useCurrentUser() {
   const [hasToken, setHasToken] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     let token: string | null = null;
     try { token = localStorage.getItem('token'); } catch { /* storage blocked */ }
     setHasToken(!!token);
-    if (!token) return;
-    fetch(`${API}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async (res) => {
-        if (res.status === 401) {
-          // Expired or invalid session: clear it and send the user to log in again
-          try { localStorage.removeItem('token'); } catch { /* ignore */ }
-          setHasToken(false);
-          router.replace('/login');
-          return;
-        }
-        if (res.ok) setMe(await res.json());
-      })
-      .catch(() => { /* API unreachable: keep the menu, without the email */ });
+    if (!token) {
+      clearCachedUser();
+      setMe(null);
+      return;
+    }
+    fetchCurrentUserShared(token).then(({ me: resolved, unauthorized }) => {
+      if (cancelled) return;
+      if (unauthorized) {
+        try { localStorage.removeItem('token'); } catch { /* ignore */ }
+        setHasToken(false);
+        setMe(null);
+        router.replace('/login');
+        return;
+      }
+      if (resolved) setMe(resolved);
+    });
+    return () => { cancelled = true; };
     // Re-check on every navigation: the layout stays mounted across login/logout
   }, [router, pathname]);
 
@@ -39,6 +90,7 @@ export function useCurrentUser() {
 }
 
 export function logout(router: ReturnType<typeof useRouter>) {
+  clearCachedUser();
   try { localStorage.removeItem('token'); } catch { /* ignore */ }
   router.replace('/login');
 }
