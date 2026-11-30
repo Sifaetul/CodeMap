@@ -7,11 +7,11 @@ const CustomNode = ({ data, selected }: any) => {
   const isFile = data.type === 'file';
   const isModule = data.type === 'module';
   const isClass = data.type === 'class';
-  
+
   let gradient = 'from-[#8a74e8] to-[#b49cf5]';
   let shadow = 'shadow-[0_0_15px_rgba(180,156,245,0.35)]';
   let Icon = Code2;
-  
+
   if (isFolder) {
     gradient = 'from-[#c9a85a] to-[#f3dfa2]';
     shadow = 'shadow-[0_0_15px_rgba(243,223,162,0.35)]';
@@ -30,13 +30,34 @@ const CustomNode = ({ data, selected }: any) => {
     Icon = Box;
   }
 
+  const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
+  const isDimmed = Boolean(data.dimmed);
+  const instability = typeof data.instability === 'number' ? data.instability : 0;
+  const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
+
+  let ringClass = selected ? `ring-2 ring-[#a8adff] ${shadow}` : 'hover:border-white/25';
+  if (impactDepth === 1) {
+    ringClass = 'ring-2 ring-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.55)]';
+  } else if (impactDepth !== null && impactDepth >= 2) {
+    ringClass = 'ring-2 ring-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.4)]';
+  } else if (data.showHealth && !isFolder && !isFile) {
+    if (instability >= 0.7) {
+      ringClass = 'ring-1 ring-rose-400/70 shadow-[0_0_12px_rgba(251,113,133,0.28)]';
+    } else if (pagerank >= 0.5) {
+      ringClass = 'ring-1 ring-amber-300/70 shadow-[0_0_12px_rgba(252,211,77,0.25)]';
+    }
+  }
+
   return (
-    <div className={`relative px-4 py-3 rounded-xl bg-[#0d1430] border border-white/10 ${selected ? 'ring-2 ring-[#a8adff] ' + shadow : 'hover:border-white/25'} w-[220px] h-[64px]`}>
-      
-      <Handle 
-        type="target" 
-        position={Position.Top} 
-        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full" 
+    <div
+      className={`relative px-4 py-3 rounded-xl bg-[#0d1430] border border-white/10 ${ringClass} ${
+        isDimmed ? 'opacity-30' : 'opacity-100'
+      } transition-opacity w-[220px] h-[64px]`}
+    >
+      <Handle
+        type="target"
+        position={Position.Top}
+        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
       />
 
       <div className="flex items-center gap-3">
@@ -53,14 +74,31 @@ const CustomNode = ({ data, selected }: any) => {
         </div>
       </div>
 
-      <div className="absolute top-2 right-2 flex space-x-1">
-        {!isFolder && !isFile && !isModule && <div className="w-1.5 h-1.5 rounded-full bg-green-400"></div>}
+      <div className="absolute top-2 right-2 flex items-center space-x-1">
+        {impactDepth !== null ? (
+          <span
+            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+              impactDepth === 1 ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'
+            }`}
+          >
+            {impactDepth}h
+          </span>
+        ) : data.showHealth && !isFolder && !isFile ? (
+          <span
+            className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-slate-300"
+            title={`PageRank: ${pagerank} | Instability: ${instability}`}
+          >
+            PR {Math.round(pagerank * 100)}
+          </span>
+        ) : (
+          !isFolder && !isFile && !isModule && <div className="w-1.5 h-1.5 rounded-full bg-green-400"></div>
+        )}
       </div>
 
-      <Handle 
-        type="source" 
-        position={Position.Bottom} 
-        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full" 
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
       />
     </div>
   );

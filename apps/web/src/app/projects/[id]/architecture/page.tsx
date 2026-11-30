@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import ReactFlow, { Background, Controls, MiniMap, useNodesState, MarkerType, ReactFlowInstance } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Cpu, Network, MessageSquare, Send, Sparkles, X } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Cpu, Network, MessageSquare, Send, Sparkles, X, Flame, Gauge } from 'lucide-react';
 import CustomNode from '@/components/CustomNode';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -112,6 +112,9 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [searchItems, setSearchItems] = useState<SearchItem[]>([]);
   const [entityDetails, setEntityDetails] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'logic'>('overview');
+  const [showHealth, setShowHealth] = useState(false);
+  const [impactReport, setImpactReport] = useState<any>(null);
+  const [simulatingImpact, setSimulatingImpact] = useState(false);
   
 
 
@@ -157,17 +160,46 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     fetchGraph();
   }, [params.id, router, setNodes]);
 
+  const renderedNodes = useMemo(() => {
+    const depths = impactReport?.depths as Record<string, number> | undefined;
+    return nodes.map((n) => {
+      const depth = depths ? depths[n.id] : undefined;
+      const isTarget = impactReport && n.id === impactReport.target_id;
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          showHealth,
+          impactDepth: typeof depth === 'number' ? depth : null,
+          dimmed: Boolean(impactReport && !isTarget && typeof depth !== 'number'),
+        },
+      };
+    });
+  }, [nodes, showHealth, impactReport]);
+
   // Static (non-animated, unfiltered) edges. Calls/imports are hidden by default and always
   // shown for the selected node, which keeps large graphs readable and fast to pan/zoom.
   const edges = useMemo(() => {
+    const depths = impactReport?.depths as Record<string, number> | undefined;
     return allEdges
       .filter((e: any) => {
         const touchesSelected = selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId);
-        return touchesSelected || (showLayers as any)[e.type];
+        const touchesImpact = Boolean(
+          depths &&
+            ((e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
+              (e.target === impactReport?.target_id || typeof depths[e.target] === 'number'))
+        );
+        return touchesSelected || touchesImpact || (showLayers as any)[e.type];
       })
       .map((e: any) => {
-        const color = EDGE_COLORS[e.type] || EDGE_COLORS.containment;
-        const highlighted = !!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId);
+        const isImpactEdge = Boolean(
+          depths &&
+            (e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
+            (e.target === impactReport?.target_id || typeof depths[e.target] === 'number') &&
+            e.type !== 'containment'
+        );
+        const color = isImpactEdge ? '#fb7185' : EDGE_COLORS[e.type] || EDGE_COLORS.containment;
+        const highlighted = isImpactEdge || (!!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId));
         const isStructure = e.type === 'containment';
         const base = isStructure ? 1 : 1.75;
         return {
@@ -180,18 +212,21 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             stroke: color,
             strokeWidth: highlighted ? base + 1.5 : base,
             strokeDasharray: e.type === 'dependency' ? '5,4' : undefined,
-            opacity: highlighted ? 1 : selectedNodeId ? 0.15 : isStructure ? 0.35 : 0.8,
+            opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.15 : isStructure ? 0.35 : 0.8,
           },
           zIndex: highlighted ? 10 : 0,
         };
       });
-  }, [allEdges, showLayers, selectedNodeId]);
+  }, [allEdges, showLayers, selectedNodeId, impactReport]);
 
   const onNodeClick = useCallback(async (event: any, node: any) => {
     setSelectedNodeId(node.id);
     setEntityDetails(null);
     setActiveTab('overview');
-    
+    if (impactReport && impactReport.target_id !== node.id && typeof impactReport.depths?.[node.id] !== 'number') {
+      setImpactReport(null);
+    }
+
     const token = localStorage.getItem('token');
     try {
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/entities/${node.id}`, {
@@ -203,7 +238,31 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     } catch(e) {
       console.error(e);
     }
-  }, [params.id]);
+  }, [params.id, impactReport]);
+
+  const selectedNodeData = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId)?.data ?? null,
+    [nodes, selectedNodeId]
+  );
+
+  const runImpactSimulation = useCallback(async () => {
+    if (!selectedNodeId) return;
+    setSimulatingImpact(true);
+    const token = localStorage.getItem('token');
+    try {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/entities/${selectedNodeId}/impact?max_depth=5`,
+        { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (res.ok) {
+        setImpactReport(await res.json());
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setSimulatingImpact(false);
+    }
+  }, [params.id, selectedNodeId]);
 
   // Search result picked: zoom to the node, select it and open its details panel
   const focusNode = useCallback((id: string) => {
@@ -256,13 +315,13 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         <div className={`flex-1 relative transition-all duration-500 ease-out ${selectedNodeId ? 'w-2/3 pr-[33%]' : 'w-full'}`}>
           <ReactFlow
             proOptions={{ hideAttribution: true }}
-            nodes={nodes}
+            nodes={renderedNodes}
             edges={edges}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
             onNodeClick={onNodeClick}
             onInit={setRf}
-            onPaneClick={() => setSelectedNodeId(null)}
+            onPaneClick={() => { setSelectedNodeId(null); setImpactReport(null); }}
             fitView
             fitViewOptions={{ padding: 0.05 }}
             minZoom={0.02}
@@ -300,6 +359,22 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                 {label}
               </button>
             ))}
+            <button
+              onClick={() => setShowHealth((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showHealth ? 'border-amber-400/60 bg-amber-500/15 text-amber-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Highlight PageRank and Instability metrics"
+            >
+              <Gauge size={12} />
+              Health
+            </button>
+            {impactReport && (
+              <button
+                onClick={() => setImpactReport(null)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-rose-500/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+              >
+                <X size={12} /> Clear impact
+              </button>
+            )}
             <span className="text-gray-500 pl-1 hidden md:inline">Click a node to see its links</span>
           </div>
         </div>
@@ -380,6 +455,79 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                             <GitMerge size={16} className="text-gray-500" />
                             <span>Type: <span className="text-white font-mono capitalize">{entityDetails.type}</span></span>
                           </div>
+                          {selectedNodeData && typeof selectedNodeData.pagerank === 'number' && (
+                            <div className="mt-4 pt-3 border-t border-gray-800/80 grid grid-cols-4 gap-2 text-center">
+                              <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
+                                <div className="text-[10px] text-gray-500 uppercase">PageRank</div>
+                                <div className="text-xs font-mono font-semibold text-amber-300 mt-0.5">{selectedNodeData.pagerank}</div>
+                              </div>
+                              <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
+                                <div className="text-[10px] text-gray-500 uppercase">Ca (In)</div>
+                                <div className="text-xs font-mono font-semibold text-sky-300 mt-0.5">{selectedNodeData.ca ?? 0}</div>
+                              </div>
+                              <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
+                                <div className="text-[10px] text-gray-500 uppercase">Ce (Out)</div>
+                                <div className="text-xs font-mono font-semibold text-indigo-300 mt-0.5">{selectedNodeData.ce ?? 0}</div>
+                              </div>
+                              <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
+                                <div className="text-[10px] text-gray-500 uppercase">Instab.</div>
+                                <div className="text-xs font-mono font-semibold text-teal-300 mt-0.5">{selectedNodeData.instability ?? 0}</div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="bg-gray-900/50 p-4 rounded-xl border border-gray-800/80 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <h4 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                                <Flame size={14} className="text-rose-400" /> Blast Radius Simulator
+                              </h4>
+                              <p className="text-[11px] text-gray-400 mt-0.5">See all upstream components affected by editing this node.</p>
+                            </div>
+                            <button
+                              onClick={runImpactSimulation}
+                              disabled={simulatingImpact}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 transition disabled:opacity-50 shrink-0"
+                            >
+                              {simulatingImpact ? 'Simulating…' : 'Simulate Impact'}
+                            </button>
+                          </div>
+
+                          {impactReport && (
+                            <div className="pt-2 border-t border-gray-800/80 space-y-2.5">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-gray-300">
+                                  Impacted: <strong className="text-white">{impactReport.total_impacted}</strong> nodes across{' '}
+                                  <strong className="text-white">{impactReport.affected_files_count}</strong> files
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    impactReport.risk_level === 'CRITICAL' || impactReport.risk_level === 'HIGH'
+                                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  }`}
+                                >
+                                  {impactReport.risk_level} RISK
+                                </span>
+                              </div>
+                              {impactReport.impacted_nodes?.length > 0 && (
+                                <ul className="max-h-36 overflow-y-auto space-y-1 text-xs custom-scrollbar">
+                                  {impactReport.impacted_nodes.map((imp: any) => (
+                                    <li key={imp.id}>
+                                      <button
+                                        onClick={() => focusNode(imp.id)}
+                                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-gray-950/60 hover:bg-gray-800/80 text-left transition"
+                                      >
+                                        <span className="font-mono text-gray-200 truncate">{imp.name}</span>
+                                        <span className="text-[10px] text-rose-300 shrink-0 ml-2">{imp.depth} hop{imp.depth > 1 ? 's' : ''}</span>
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         <div>
