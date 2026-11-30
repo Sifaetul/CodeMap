@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { Search, X, Plus, FolderGit2, Trash2, ArrowRight } from 'lucide-react';
+import { Search, X, Plus, FolderGit2, Trash2, ArrowRight, Pencil } from 'lucide-react';
 import { Trie } from '@/lib/trie';
 import { useRouter } from 'next/navigation';
 
@@ -17,6 +17,11 @@ export default function ProjectsDashboard() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState<Project | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
 
   // Trie over project names and descriptions for instant prefix search
   const trie = useMemo(() => {
@@ -60,6 +65,44 @@ export default function ProjectsDashboard() {
   useEffect(() => {
     fetchProjects();
   }, [router]);
+
+  const openEdit = (e: React.MouseEvent, project: Project) => {
+    e.stopPropagation();
+    setEditing(project);
+    setEditName(project.name);
+    setEditDesc(project.description || '');
+    setEditError('');
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    if (!editName.trim()) {
+      setEditError('Project name cannot be empty');
+      return;
+    }
+    setSavingEdit(true);
+    setEditError('');
+    const token = localStorage.getItem('token');
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${editing.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ name: editName.trim(), description: editDesc.trim() }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Failed to update project');
+      }
+      const updated = await res.json();
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setEditing(null);
+    } catch (err: any) {
+      setEditError(err.message || 'Error updating project');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleDelete = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation(); // Prevent card click
@@ -155,14 +198,24 @@ export default function ProjectsDashboard() {
                 <span className="w-10 h-10 shrink-0 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center transition-colors duration-300 group-hover:bg-indigo-600 group-hover:text-white">
                   <FolderGit2 size={20} />
                 </span>
-                <button
-                  onClick={(e) => handleDelete(e, p.id)}
-                  className="p-2 -mr-2 -mt-2 rounded-lg text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-red-600 hover:bg-red-50 transition"
-                  title="Delete project"
-                  aria-label={`Delete ${p.name}`}
-                >
-                  <Trash2 size={16} />
-                </button>
+                <div className="flex items-center gap-1 -mr-2 -mt-2">
+                  <button
+                    onClick={(e) => openEdit(e, p)}
+                    className="p-2 rounded-lg text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-indigo-400 hover:bg-indigo-500/10 transition"
+                    title="Edit project"
+                    aria-label={`Edit ${p.name}`}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    onClick={(e) => handleDelete(e, p.id)}
+                    className="p-2 rounded-lg text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-red-500 hover:bg-red-500/10 transition"
+                    title="Delete project"
+                    aria-label={`Delete ${p.name}`}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
               </div>
               <h3 className="mt-4 font-semibold text-slate-900 truncate">{p.name}</h3>
               <p className="mt-1 text-sm text-slate-500 line-clamp-2 min-h-[2.5rem]">{p.description || 'No description'}</p>
@@ -174,6 +227,60 @@ export default function ProjectsDashboard() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4"
+          onClick={() => setEditing(null)}
+        >
+          <div
+            className="card w-full max-w-md p-6 border border-white/15"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-white">Edit project</h2>
+              <button
+                onClick={() => setEditing(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg"
+                aria-label="Close edit modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Project name</label>
+                <input
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="input"
+                  placeholder="Project name"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Description</label>
+                <textarea
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  rows={3}
+                  className="input resize-none"
+                  placeholder="Optional description"
+                />
+              </div>
+              {editError && <p className="text-xs text-red-400">{editError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditing(null)} className="btn btn-secondary">
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingEdit} className="btn btn-primary">
+                  {savingEdit ? 'Saving…' : 'Save changes'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
