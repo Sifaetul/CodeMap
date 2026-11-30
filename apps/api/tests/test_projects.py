@@ -38,3 +38,40 @@ def test_isolation(client):
         headers={"Authorization": f"Bearer {token2}"}
     )
     assert res_get.status_code == 404
+
+def test_update_project(client):
+    token1 = get_auth_token(client)
+    token2 = get_auth_token_user2(client)
+
+    res = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token1}"},
+        json={"name": "Original Name", "description": "Initial desc"}
+    )
+    project_id = res.json()["id"]
+
+    # Owner updates project name and description
+    res_patch = client.patch(
+        f"/api/projects/{project_id}",
+        headers={"Authorization": f"Bearer {token1}"},
+        json={"name": "Renamed Project", "description": "Updated desc"}
+    )
+    assert res_patch.status_code == 200
+    assert res_patch.json()["name"] == "Renamed Project"
+    assert res_patch.json()["description"] == "Updated desc"
+
+    # Empty name rejected
+    res_empty = client.patch(
+        f"/api/projects/{project_id}",
+        headers={"Authorization": f"Bearer {token1}"},
+        json={"name": "   "}
+    )
+    assert res_empty.status_code == 400
+
+    # Other user cannot update
+    res_other = client.patch(
+        f"/api/projects/{project_id}",
+        headers={"Authorization": f"Bearer {token2}"},
+        json={"name": "Hacked"}
+    )
+    assert res_other.status_code == 404

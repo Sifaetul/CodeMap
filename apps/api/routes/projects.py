@@ -50,6 +50,27 @@ def get_project(
         raise HTTPException(status_code=404, detail="Project not found")
     return project
 
+@router.patch("/{project_id}", response_model=ProjectResponse)
+def update_project(
+    project_id: UUID,
+    project_in: ProjectUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project_in.name is not None:
+        trimmed = project_in.name.strip()
+        if not trimmed:
+            raise HTTPException(status_code=400, detail="Project name cannot be empty")
+        project.name = trimmed
+    if project_in.description is not None:
+        project.description = project_in.description
+    db.commit()
+    db.refresh(project)
+    return project
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(
     project_id: UUID, 
