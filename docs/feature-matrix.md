@@ -2,10 +2,12 @@
 
 | Feature | Frontend | API | Database | Service | Tests | Status |
 |---|---|---|---|---|---|---|
-| Authentication | Complete | Complete | Complete | N/A | Complete | Complete |
-| Project Mgmt | Complete | Complete | Complete | N/A | Complete | Complete |
-| Repo Ingestion | Complete | Complete | Complete | Complete | Complete | Complete |
-| Analysis Jobs | UI Stub | Complete | Complete | Complete | Pending | Partially Complete |
-| AST Parsers | N/A | N/A | Complete | Stubbed | Pending | Stubbed |
-| Graph Algorithms| N/A | Stubbed | Complete | Stubbed | Pending | Stubbed |
-| AI Integration | Complete | Stubbed | Complete | Stubbed | Pending | Stubbed |
+| Authentication & Rate Limiting | Complete | Complete | Complete | N/A | Complete | Complete |
+| Project CRUD (Create, Edit, Delete, Download) | Complete | Complete | Complete | N/A | Complete | Complete |
+| Repo Ingestion, Snapshots & Re-analyze | Complete | Complete | Complete | Complete | Complete | Complete |
+| Analysis Jobs & Live Progress | Complete | Complete | Complete | Complete | Complete | Complete |
+| Polyglot AST Parsers (Python, JS/TS, Go, Java) | N/A | N/A | Complete | Complete | Complete | Complete |
+| Graph Algorithms (Cycles, PageRank, Ca/Ce, Complexity) | Complete | Complete | Complete | Complete | Complete | Complete |
+| Blast Radius Change Impact Simulator | Complete | Complete | Complete | Complete | Complete | Complete |
+| Hybrid Semantic Code Search & RAG Chat (SSE) | Complete | Complete | Complete | Complete | Complete | Complete |
+| Rich CodeViewer & Mermaid/JSON Export | Complete | N/A | Complete | N/A | Typechecked | Complete |
