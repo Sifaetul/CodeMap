@@ -1777,26 +1777,32 @@ export default function ArchitectureCanvas({
 
     let draggingMode: 'none' | 'pan' | 'node' = 'none';
     let dragNode: CanvasNode | null = null;
+    let dragStartPos = { x: 0, y: 0 };
+    let dragMoved = false;
     let startClientX = 0;
     let startClientY = 0;
     let lastClientX = 0;
     let lastClientY = 0;
-    let movedDist = 0;
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== canvas) {
+        document.activeElement.blur();
+      }
       canvas.setPointerCapture(e.pointerId);
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       startClientX = lastClientX = e.clientX;
       startClientY = lastClientY = e.clientY;
-      movedDist = 0;
+      dragMoved = false;
 
       const hit = hitTest(sx, sy);
       if (hit) {
         draggingMode = 'node';
         dragNode = hit;
+        dragStartPos = { x: hit.position.x, y: hit.position.y };
+        hit.position = { ...dragStartPos };
       } else {
         draggingMode = 'pan';
         dragNode = null;
@@ -1814,7 +1820,6 @@ export default function ArchitectureCanvas({
         const dy = e.clientY - lastClientY;
         lastClientX = e.clientX;
         lastClientY = e.clientY;
-        movedDist += Math.hypot(dx, dy);
         camRef.current.x += dx;
         camRef.current.y += dy;
         targetCamRef.current.x = camRef.current.x;
@@ -1825,14 +1830,14 @@ export default function ArchitectureCanvas({
       }
 
       if (draggingMode === 'node' && dragNode) {
-        const dx = e.clientX - lastClientX;
-        const dy = e.clientY - lastClientY;
-        lastClientX = e.clientX;
-        lastClientY = e.clientY;
-        movedDist += Math.hypot(dx, dy);
-        if (movedDist > 4) {
-          dragNode.position.x += dx / camRef.current.zoom;
-          dragNode.position.y += dy / camRef.current.zoom;
+        const totalDist = Math.hypot(e.clientX - startClientX, e.clientY - startClientY);
+        if (totalDist > 5) {
+          dragMoved = true;
+          const z = camRef.current.zoom;
+          dragNode.position = {
+            x: dragStartPos.x + (e.clientX - startClientX) / z,
+            y: dragStartPos.y + (e.clientY - startClientY) / z,
+          };
           setHoverTip(null);
           scheduleFrame();
         }
@@ -1876,15 +1881,18 @@ export default function ArchitectureCanvas({
       }
       const mode = draggingMode;
       const targetNode = dragNode;
+      const wasDragged = dragMoved;
       draggingMode = 'none';
       dragNode = null;
+      dragMoved = false;
 
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const totalDist = Math.hypot(e.clientX - startClientX, e.clientY - startClientY);
       if (mode === 'node' && targetNode) {
-        if (totalDist <= 4) {
+        if (!wasDragged && totalDist <= 5) {
+          targetNode.position = { ...dragStartPos };
           const cam = camRef.current;
           const wx = (sx - cam.x) / cam.zoom;
           const wy = (sy - cam.y) / cam.zoom;
@@ -1913,12 +1921,26 @@ export default function ArchitectureCanvas({
         } else {
           onPosChangeRef.current?.(targetNode.id, { ...targetNode.position });
         }
-      } else if (mode === 'pan' && totalDist <= 4) {
+      } else if (mode === 'pan' && totalDist <= 5) {
         onPaneClickRef.current();
       }
 
       const hit = hitTest(sx, sy);
       setCursorStyle(hit ? 'pointer' : 'grab');
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      if (draggingMode === 'node' && dragNode) {
+        dragNode.position = { ...dragStartPos };
+        scheduleFrame();
+      }
+      draggingMode = 'none';
+      dragNode = null;
+      dragMoved = false;
+      setCursorStyle('grab');
     };
 
     const onDoubleClick = (e: MouseEvent) => {
@@ -1957,6 +1979,7 @@ export default function ArchitectureCanvas({
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerCancel);
     canvas.addEventListener('dblclick', onDoubleClick);
 
     return () => {
@@ -1966,6 +1989,7 @@ export default function ArchitectureCanvas({
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerCancel);
       canvas.removeEventListener('dblclick', onDoubleClick);
     };
   }, []);

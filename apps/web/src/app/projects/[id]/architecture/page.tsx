@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2 } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -369,13 +369,26 @@ function computeCollapsedForLevel(
   return next;
 }
 
+type PosHistoryEntry = {
+  nodeId: string;
+  prevPos: { x: number; y: number } | undefined;
+  nextPos: { x: number; y: number };
+};
+
 export default function ArchitecturePage({ params }: { params: { id: string } }) {
   const router = useRouter();
   const [rawNodes, setRawNodes] = useState<CanvasNode[]>([]);
   const [allEdges, setAllEdges] = useState<any[]>([]);
   const [viewLevel, setViewLevel] = useState<'folders' | 'files' | 'all'>('files');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
-  const [manualPositions, setManualPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [dragState, setDragState] = useState<{
+    manual: Record<string, { x: number; y: number }>;
+    undo: PosHistoryEntry[];
+    redo: PosHistoryEntry[];
+  }>({ manual: {}, undo: [], redo: [] });
+  const clearDragState = useCallback(() => {
+    setDragState({ manual: {}, undo: [], redo: [] });
+  }, []);
   const [fitViewNonce, setFitViewNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingStage, setLoadingStage] = useState('Downloading graph...');
@@ -510,7 +523,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           setRawNodes(styledNodes);
           setAllEdges(rawEdges);
           setCollapsedIds(initialCollapsed);
-          setManualPositions({});
+          clearDragState();
           setSearchItems(styledNodes.map((n: any) => ({ id: n.id, name: n.data.name, type: n.data.type })));
         }
       } catch (err) {
@@ -574,9 +587,10 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       const depth = depths ? depths[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
+      const basePos = dragState.manual[n.id] || n.position;
       return {
         ...n,
-        position: manualPositions[n.id] || n.position,
+        position: { x: basePos.x, y: basePos.y },
         data: {
           ...n.data,
           showHealth,
@@ -585,7 +599,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, manualPositions, showHealth, impactReport, typeFilter]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, showHealth, impactReport, typeFilter]);
 
   // Structure edges render for visible containment nodes; Calls & Imports automatically remap
   // collapsed internal functions onto their nearest visible File or Folder card (deduplicated).
@@ -725,22 +739,85 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       else next.add(nodeId);
       return next;
     });
-    setManualPositions({});
-  }, []);
+    clearDragState();
+  }, [clearDragState]);
 
   const handleSelectViewLevel = useCallback(
     (level: 'folders' | 'files' | 'all') => {
       setViewLevel(level);
       setCollapsedIds(computeCollapsedForLevel(level, rawNodes, hierarchyMeta));
-      setManualPositions({});
+      clearDragState();
       setFitViewNonce((n) => n + 1);
     },
-    [rawNodes, hierarchyMeta]
+    [rawNodes, hierarchyMeta, clearDragState]
   );
 
   const handleNodePositionChange = useCallback((nodeId: string, pos: { x: number; y: number }) => {
-    setManualPositions((prev) => ({ ...prev, [nodeId]: pos }));
+    setDragState((prev) => {
+      const prevPos = prev.manual[nodeId] ? { ...prev.manual[nodeId] } : undefined;
+      if (prevPos && Math.hypot(prevPos.x - pos.x, prevPos.y - pos.y) < 0.5) {
+        return prev;
+      }
+      return {
+        manual: { ...prev.manual, [nodeId]: { x: pos.x, y: pos.y } },
+        undo: [...prev.undo.slice(-49), { nodeId, prevPos, nextPos: { x: pos.x, y: pos.y } }],
+        redo: [],
+      };
+    });
   }, []);
+
+  const handleUndoMove = useCallback(() => {
+    setDragState((prev) => {
+      if (!prev.undo.length) return prev;
+      const entry = prev.undo[prev.undo.length - 1];
+      const nextManual = { ...prev.manual };
+      if (entry.prevPos) {
+        nextManual[entry.nodeId] = { ...entry.prevPos };
+      } else {
+        delete nextManual[entry.nodeId];
+      }
+      return {
+        manual: nextManual,
+        undo: prev.undo.slice(0, -1),
+        redo: [...prev.redo.slice(-49), entry],
+      };
+    });
+  }, []);
+
+  const handleRedoMove = useCallback(() => {
+    setDragState((prev) => {
+      if (!prev.redo.length) return prev;
+      const entry = prev.redo[prev.redo.length - 1];
+      return {
+        manual: { ...prev.manual, [entry.nodeId]: { ...entry.nextPos } },
+        undo: [...prev.undo.slice(-49), entry],
+        redo: prev.redo.slice(0, -1),
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) handleRedoMove();
+          else handleUndoMove();
+        } else if (key === 'y' && !e.shiftKey) {
+          e.preventDefault();
+          handleRedoMove();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndoMove, handleRedoMove]);
 
   const selectedNodeData = useMemo(
     () => rawNodes.find((n) => n.id === selectedNodeId)?.data ?? null,
@@ -816,7 +893,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           ancestors.forEach((a) => next.delete(a));
           return next;
         });
-        setManualPositions({});
+        clearDragState();
       }
       const triggerFocus = () => {
         focusCounterRef.current += 1;
@@ -829,7 +906,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       }
       handleNodeClick(id);
     },
-    [handleNodeClick, hierarchyMeta, collapsedIds]
+    [handleNodeClick, hierarchyMeta, collapsedIds, clearDragState]
   );
 
   if (loading) {
@@ -955,6 +1032,15 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                 </button>
               ))}
             </div>
+            {dragState.undo.length > 0 && (
+              <button
+                onClick={handleUndoMove}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-indigo-400/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25 transition"
+                title="Undo last node move (Ctrl+Z / ⌘Z)"
+              >
+                <Undo2 size={12} /> Undo
+              </button>
+            )}
             {impactReport && (
               <button
                 onClick={() => setImpactReport(null)}
