@@ -63,12 +63,32 @@ export type CanvasEdge = {
 
 type Camera = { x: number; y: number; zoom: number };
 
+type NodeAnim = {
+  fromX: number;
+  fromY: number;
+  startScale: number;
+  startAlpha: number;
+  delayMs: number;
+  isNewChild: boolean;
+};
+
+type TransitionAnim = {
+  startMs: number;
+  durationMs: number;
+  maxEndMs: number;
+  nodes: Map<string, NodeAnim>;
+  highlightParentId: string | null;
+  highlightChildIds: Set<string>;
+  highlightUntilMs: number;
+};
+
 type Props = {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   folderRegions?: FolderRegion[];
   selectedNodeId: string | null;
   focusRequest: { nodeId: string; nonce: number } | null;
+  expandRequest?: { nodeId: string; nonce: number } | null;
   fitViewNonce?: number;
   hasRightDrawer?: boolean;
   onNodeClick: (nodeId: string) => void;
@@ -652,6 +672,7 @@ export default function ArchitectureCanvas({
   folderRegions = [],
   selectedNodeId,
   focusRequest,
+  expandRequest = null,
   fitViewNonce = 0,
   hasRightDrawer = false,
   onNodeClick,
@@ -688,6 +709,10 @@ export default function ArchitectureCanvas({
   const sizeRef = useRef<{ w: number; h: number }>({ w: 1200, h: 800 });
   const hasInitializedFitRef = useRef(false);
   const rafRef = useRef<number>(0);
+  const expandReqRef = useRef(expandRequest);
+  expandReqRef.current = expandRequest;
+  const lastHandledExpandNonceRef = useRef(0);
+  const animRef = useRef<TransitionAnim | null>(null);
 
   const onNodeClickRef = useRef(onNodeClick);
   const onPaneClickRef = useRef(onPaneClick);
@@ -724,8 +749,9 @@ export default function ArchitectureCanvas({
     scheduleFrameRef.current();
   };
 
-  // Index nodes & compute world bounds whenever nodes change
+  // Index nodes, keep clicked expand/collapse node pinned under cursor, and launch smooth pop-in animation
   useEffect(() => {
+    const prevMap = nodeMapRef.current;
     nodesRef.current = nodes;
     const map = new Map<string, CanvasNode>();
     let minX = Infinity;
@@ -741,6 +767,117 @@ export default function ArchitectureCanvas({
       if (n.position.x + nw > maxX) maxX = n.position.x + nw;
       if (n.position.y + nh > maxY) maxY = n.position.y + nh;
     }
+
+    const expReq = expandReqRef.current;
+    if (
+      hasInitializedFitRef.current &&
+      prevMap.size > 0 &&
+      expReq &&
+      expReq.nonce !== lastHandledExpandNonceRef.current
+    ) {
+      lastHandledExpandNonceRef.current = expReq.nonce;
+      const oldParent = prevMap.get(expReq.nodeId);
+      const newParent = map.get(expReq.nodeId);
+      const shiftX = oldParent && newParent ? newParent.position.x - oldParent.position.x : 0;
+      const shiftY = oldParent && newParent ? newParent.position.y - oldParent.position.y : 0;
+
+      // Pin clicked node so it does not jump away from cursor
+      if (shiftX !== 0 || shiftY !== 0) {
+        const z = camRef.current.zoom;
+        camRef.current.x -= shiftX * z;
+        camRef.current.y -= shiftY * z;
+        targetCamRef.current.x = camRef.current.x;
+        targetCamRef.current.y = camRef.current.y;
+      }
+
+      const animMap = new Map<string, NodeAnim>();
+      const newChildIds = new Set<string>();
+      const parentH = newParent?.height ?? DEFAULT_H;
+      const parentBaseY = newParent ? newParent.position.y + parentH * 0.45 : 0;
+      let newIdx = 0;
+      let popMinX = newParent ? newParent.position.x : Infinity;
+      let popMaxX = newParent ? newParent.position.x + (newParent.width ?? DEFAULT_W) : -Infinity;
+      let popMinY = newParent ? newParent.position.y : Infinity;
+      let popMaxY = newParent ? newParent.position.y + parentH : -Infinity;
+
+      for (const n of nodes) {
+        const prev = prevMap.get(n.id);
+        if (prev) {
+          const fromX = prev.position.x + shiftX;
+          const fromY = prev.position.y + shiftY;
+          if (Math.hypot(n.position.x - fromX, n.position.y - fromY) > 0.5) {
+            animMap.set(n.id, {
+              fromX,
+              fromY,
+              startScale: 1,
+              startAlpha: 1,
+              delayMs: 0,
+              isNewChild: false,
+            });
+          }
+        } else {
+          newChildIds.add(n.id);
+          const nw = n.width ?? DEFAULT_W;
+          const nh = n.height ?? DEFAULT_H;
+          if (n.position.x < popMinX) popMinX = n.position.x;
+          if (n.position.x + nw > popMaxX) popMaxX = n.position.x + nw;
+          if (n.position.y < popMinY) popMinY = n.position.y;
+          if (n.position.y + nh > popMaxY) popMaxY = n.position.y + nh;
+          animMap.set(n.id, {
+            fromX: n.position.x,
+            fromY: newParent ? Math.min(n.position.y, parentBaseY) : n.position.y - 24,
+            startScale: 0.72,
+            startAlpha: 0,
+            delayMs: Math.min(newIdx * 14, 120),
+            isNewChild: true,
+          });
+          newIdx += 1;
+        }
+      }
+
+      // Gently nudge viewport if popped children spill off bottom/right while keeping parent clearly on screen
+      if (newChildIds.size > 0 && newParent) {
+        const { w, h } = sizeRef.current;
+        const availW = hasDrawerRef.current && w > 900 ? w * 0.66 : w;
+        const z = targetCamRef.current.zoom;
+        const scrMaxY = popMaxY * z + targetCamRef.current.y;
+        const scrMaxX = popMaxX * z + targetCamRef.current.x;
+        const scrMinX = popMinX * z + targetCamRef.current.x;
+        const parentScrY = newParent.position.y * z + targetCamRef.current.y;
+        const pad = 32;
+
+        if (scrMaxY > h - pad) {
+          const neededUp = scrMaxY - (h - pad);
+          const maxSafeUp = Math.max(0, parentScrY - pad);
+          targetCamRef.current.y -= Math.min(neededUp, maxSafeUp);
+        }
+        if (scrMaxX > availW - pad) {
+          const neededLeft = scrMaxX - (availW - pad);
+          const parentScrX = newParent.position.x * z + targetCamRef.current.x;
+          const maxSafeLeft = Math.max(0, parentScrX - pad);
+          targetCamRef.current.x -= Math.min(neededLeft, maxSafeLeft);
+        } else if (scrMinX < pad) {
+          const neededRight = pad - scrMinX;
+          const parentScrRight = (newParent.position.x + (newParent.width ?? DEFAULT_W)) * z + targetCamRef.current.x;
+          const maxSafeRight = Math.max(0, availW - pad - parentScrRight);
+          targetCamRef.current.x += Math.min(neededRight, maxSafeRight);
+        }
+      }
+
+      const nowMs = performance.now();
+      const durationMs = 280;
+      const maxDelay = Math.min(Math.max(0, newIdx - 1) * 14, 120);
+      animRef.current = {
+        startMs: nowMs,
+        durationMs,
+        maxEndMs: nowMs + durationMs + maxDelay + 16,
+        nodes: animMap,
+        highlightParentId: newChildIds.size > 0 ? expReq.nodeId : null,
+        highlightChildIds: newChildIds,
+        highlightUntilMs: newChildIds.size > 0 ? nowMs + 1500 : nowMs + durationMs + 16,
+      };
+    }
+
     nodeMapRef.current = map;
     if (nodes.length > 0) {
       boundsRef.current = { minX, minY, maxX, maxY };
@@ -995,16 +1132,49 @@ export default function ArchitectureCanvas({
       const hovId = hoveredIdRef.current;
       const hoverNeighborIds = new Set<string>();
 
+      const activeAnim = animRef.current;
+      const animPosMap = new Map<string, { x: number; y: number; scale: number; alpha: number }>();
+      if (activeAnim && activeAnim.nodes.size > 0 && nowMs < activeAnim.maxEndMs) {
+        activeAnim.nodes.forEach((entry, id) => {
+          const n = nodeMap.get(id);
+          if (!n) return;
+          const elapsed = Math.max(0, nowMs - activeAnim.startMs - entry.delayMs);
+          const rawT = Math.min(1, elapsed / activeAnim.durationMs);
+          const ease = 1 - Math.pow(1 - rawT, 3);
+          animPosMap.set(id, {
+            x: entry.fromX + (n.position.x - entry.fromX) * ease,
+            y: entry.fromY + (n.position.y - entry.fromY) * ease,
+            scale: entry.startScale + (1 - entry.startScale) * ease,
+            alpha: entry.startAlpha + (1 - entry.startAlpha) * Math.min(1, rawT * 1.4),
+          });
+        });
+      }
+      const getAnimPose = (n: CanvasNode) =>
+        animPosMap.get(n.id) ?? { x: n.position.x, y: n.position.y, scale: 1, alpha: 1 };
+      const showExpandGlow = Boolean(activeAnim && activeAnim.highlightParentId && nowMs < activeAnim.highlightUntilMs);
+
       for (const e of allEdges) {
         const sNode = nodeMap.get(e.source);
         const tNode = nodeMap.get(e.target);
         if (!sNode || !tNode) continue;
-        const { sx, sy, tx, ty } = getEdgeAnchors(sNode, tNode, e, DEFAULT_W, DEFAULT_H);
+        const sPose = animPosMap.size ? getAnimPose(sNode) : null;
+        const tPose = animPosMap.size ? getAnimPose(tNode) : null;
+        const { sx, sy, tx, ty } = getEdgeAnchors(
+          sPose ? { ...sNode, position: sPose } : sNode,
+          tPose ? { ...tNode, position: tPose } : tNode,
+          e,
+          DEFAULT_W,
+          DEFAULT_H
+        );
         const touchesHover = hovId !== null && (e.source === hovId || e.target === hovId);
         if (touchesHover) {
           if (e.source !== hovId) hoverNeighborIds.add(e.source);
           if (e.target !== hovId) hoverNeighborIds.add(e.target);
         }
+        const isExpandEdge =
+          showExpandGlow &&
+          e.type === 'containment' &&
+          (e.source === activeAnim!.highlightParentId || activeAnim!.highlightChildIds.has(e.target));
 
         const minEx = Math.min(sx, tx, e.route?.spineX ?? sx);
         const maxEx = Math.max(sx, tx, e.route?.spineX ?? sx);
@@ -1015,7 +1185,7 @@ export default function ArchitectureCanvas({
           continue;
         }
 
-        if (e.highlighted || e.id === hovEdgeId || touchesHover) {
+        if (e.highlighted || e.id === hovEdgeId || touchesHover || isExpandEdge) {
           const sColor =
             e.color === '#fb7185'
               ? '#fb7185'
@@ -1264,8 +1434,7 @@ export default function ArchitectureCanvas({
       };
 
       for (const n of nodesRef.current) {
-        const nx = n.position.x;
-        const ny = n.position.y;
+        const { x: nx, y: ny, scale: nScale, alpha: nAlpha } = getAnimPose(n);
         const nw = n.width ?? DEFAULT_W;
         const nh = n.height ?? DEFAULT_H;
 
@@ -1278,6 +1447,8 @@ export default function ArchitectureCanvas({
         const isSelected = n.id === selId;
         const isHovered = n.id === hovId;
         const isHoverNeighbor = hoverNeighborIds.has(n.id);
+        const isNewlyPopped =
+          showExpandGlow && (n.id === activeAnim!.highlightParentId || activeAnim!.highlightChildIds.has(n.id));
         const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
@@ -1306,7 +1477,7 @@ export default function ArchitectureCanvas({
           borderW = 2;
           auraColor = 'rgba(255, 255, 255, 0.28)';
           auraWidth = 5;
-        } else if (isHoverNeighbor) {
+        } else if (isHoverNeighbor || isNewlyPopped) {
           borderColor = '#38bdf8';
           borderW = 1.9;
           auraColor = 'rgba(56, 189, 248, 0.3)';
@@ -1323,6 +1494,14 @@ export default function ArchitectureCanvas({
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
+        if (nAlpha < 0.999) ctx.globalAlpha *= nAlpha;
+        if (nScale < 0.999) {
+          const cx = nx + nw / 2;
+          const cy = ny + nh / 2;
+          ctx.translate(cx, cy);
+          ctx.scale(nScale, nScale);
+          ctx.translate(-cx, -cy);
+        }
 
         if (lod === 0) {
           drawRoundRectPath(ctx, nx, ny, nw, nh, 14);
@@ -1674,7 +1853,12 @@ export default function ArchitectureCanvas({
       }
 
       drawScene(now);
-      if (settling || (hasActiveFlowRef.current && !document.hidden)) {
+      const anim = animRef.current;
+      const animRunning = Boolean(anim && now < anim.highlightUntilMs);
+      if (anim && now >= anim.highlightUntilMs) {
+        animRef.current = null;
+      }
+      if (settling || animRunning || (hasActiveFlowRef.current && !document.hidden)) {
         rafRef.current = requestAnimationFrame(tick);
       }
     };

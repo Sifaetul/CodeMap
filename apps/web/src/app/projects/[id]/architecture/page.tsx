@@ -141,7 +141,12 @@ const buildLeafColumnsBox = (
 
 // Lays out only currently visible containment hierarchy using balanced branch rows + vertical
 // leaf spines. Calls and imports overlay without distorting the structural grid.
-const getLayoutedNodes = (nodes: any[], edges: any[]) => {
+const getLayoutedNodes = (
+  nodes: any[],
+  edges: any[],
+  staticCounts: Record<string, number> = {},
+  highlightedRegionId: string | null = null
+) => {
   const nodeById = new Map<string, any>();
   nodes.forEach((n) => nodeById.set(n.id, n));
 
@@ -216,21 +221,20 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
           const leafX = isRoot || multiCol ? x + (w - leafBox.w) / 2 : x;
           leafBox.place(leafX, childY, out, isRoot || multiCol ? busY : undefined);
 
-          if (isFolder) {
-            const fullPath = String(node?.data?.full_path || node?.data?.name || '');
-            const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
-            if (depth <= 2) {
-              folderRegions.push({
-                id,
-                label: fullPath || node?.data?.name || 'folder',
-                depth,
-                x: x - 18,
-                y: y - 16,
-                w: w + 36,
-                h: totalH + 32,
-                color: depth === 1 ? '#a5b4fc' : '#5eead4',
-              });
-            }
+          const fullPath = String(node?.data?.full_path || node?.data?.name || '');
+          const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+          const isExplicitHighlight = highlightedRegionId === id;
+          if ((isFolder && depth <= 2) || isExplicitHighlight) {
+            folderRegions.push({
+              id,
+              label: fullPath || node?.data?.name || 'folder',
+              depth: isExplicitHighlight && (!isFolder || depth > 2) ? 2 : depth,
+              x: x - 18,
+              y: y - 16,
+              w: w + 36,
+              h: totalH + 32,
+              color: isExplicitHighlight ? '#38bdf8' : depth === 1 ? '#a5b4fc' : '#5eead4',
+            });
           }
         },
       };
@@ -238,7 +242,9 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
 
     const branchBoxes = branchIds.map(boxFor).sort((a, b) => {
       if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
-      if (b.count !== a.count) return b.count - a.count;
+      const sa = staticCounts[a.id] ?? a.count;
+      const sb = staticCounts[b.id] ?? b.count;
+      if (sb !== sa) return sb - sa;
       return a.id.localeCompare(b.id);
     });
     if (leafIds.length > 0) {
@@ -264,21 +270,20 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
         out[id] = { x: x + (w - selfW) / 2, y };
         block.place(x + (w - block.w) / 2, y + selfH + gapY, out);
 
-        if (isFolder) {
-          const fullPath = String(node?.data?.full_path || node?.data?.name || '');
-          const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
-          if (depth <= 2) {
-            folderRegions.push({
-              id,
-              label: fullPath || node?.data?.name || 'folder',
-              depth,
-              x: x - 20,
-              y: y - 16,
-              w: w + 40,
-              h: totalH + 34,
-              color: depth === 1 ? '#a5b4fc' : '#5eead4',
-            });
-          }
+        const fullPath = String(node?.data?.full_path || node?.data?.name || '');
+        const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+        const isExplicitHighlight = highlightedRegionId === id;
+        if ((isFolder && depth <= 2) || isExplicitHighlight) {
+          folderRegions.push({
+            id,
+            label: fullPath || node?.data?.name || 'folder',
+            depth: isExplicitHighlight && (!isFolder || depth > 2) ? 2 : depth,
+            x: x - 20,
+            y: y - 16,
+            w: w + 40,
+            h: totalH + 34,
+            color: isExplicitHighlight ? '#38bdf8' : depth === 1 ? '#a5b4fc' : '#5eead4',
+          });
         }
       },
     };
@@ -287,7 +292,14 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
   const roots = nodes
     .filter((n) => !hasParent.has(n.id))
     .map((n) => boxFor(n.id))
-    .sort((a, b) => (a.id === 'project-root' ? -1 : b.id === 'project-root' ? 1 : b.count - a.count));
+    .sort((a, b) => {
+      if (a.id === 'project-root') return -1;
+      if (b.id === 'project-root') return 1;
+      const sa = staticCounts[a.id] ?? a.count;
+      const sb = staticCounts[b.id] ?? b.count;
+      if (sa !== sb) return sa - sb;
+      return a.id.localeCompare(b.id);
+    });
   const positions: Record<string, { x: number; y: number }> = {};
   packBranchRow(roots, undefined, GAP_Y, 5200).place(0, 0, positions);
 
@@ -395,6 +407,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [showLayers, setShowLayers] = useState({ containment: true, call: false, dependency: false });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
+  const [expandRequest, setExpandRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
+  const [lastExpandedNodeId, setLastExpandedNodeId] = useState<string | null>(null);
   const [searchItems, setSearchItems] = useState<SearchItem[]>([]);
   const [entityDetails, setEntityDetails] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'logic'>('overview');
@@ -403,6 +417,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | 'file' | 'class' | 'function'>('all');
   const focusCounterRef = useRef(0);
+  const collapsedRef = useRef(collapsedIds);
+  collapsedRef.current = collapsedIds;
 
   useEffect(() => {
     const fetchGraph = async () => {
@@ -428,7 +444,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           setLoadingStage(`Building layout for ${data.nodes.length} nodes...`);
           await new Promise((r) => setTimeout(r, 30));
 
-          const styledNodes: any[] = data.nodes.map((n: any) => {
+          let styledNodes: any[] = data.nodes.map((n: any) => {
             const rawLabel = typeof n.data?.label === 'string' ? n.data.label : '';
             const colonIdx = rawLabel.indexOf(':');
             const parsedType = colonIdx >= 0 ? rawLabel.slice(0, colonIdx).trim() : 'node';
@@ -444,7 +460,43 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             };
           });
 
-          const rawEdges: any[] = [...data.edges];
+          let rawEdges: any[] = [...data.edges];
+
+          // Flatten redundant 1:1 file -> module wrappers so clicking +N on a file pops
+          // its actual classes & functions right beneath that file card.
+          if (styledNodes.length > 0) {
+            const nodeMapTmp = new Map(styledNodes.map((n) => [n.id, n]));
+            const fileChildMap = new Map<string, string[]>();
+            for (const e of rawEdges) {
+              if (e.type !== 'containment') continue;
+              if (nodeMapTmp.get(e.source)?.data?.type === 'file') {
+                const arr = fileChildMap.get(e.source) || [];
+                arr.push(e.target);
+                fileChildMap.set(e.source, arr);
+              }
+            }
+            const moduleToFile = new Map<string, string>();
+            fileChildMap.forEach((children, fileId) => {
+              if (children.length === 1) {
+                const only = nodeMapTmp.get(children[0]);
+                if (only?.data?.type === 'module') {
+                  moduleToFile.set(only.id, fileId);
+                }
+              }
+            });
+            if (moduleToFile.size > 0) {
+              styledNodes = styledNodes.filter((n) => !moduleToFile.has(n.id));
+              rawEdges = rawEdges
+                .filter((e) => !(e.type === 'containment' && moduleToFile.has(e.target)))
+                .map((e) => {
+                  const s = moduleToFile.get(e.source) || e.source;
+                  const t = moduleToFile.get(e.target) || e.target;
+                  if (s === e.source && t === e.target) return e;
+                  return { ...e, source: s, target: t };
+                })
+                .filter((e) => e.source !== e.target);
+            }
+          }
           if (styledNodes.length > 0) {
             const targetSet = new Set(
               rawEdges.filter((e) => e.type === 'containment').map((e) => e.target)
@@ -563,7 +615,12 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     const visibleContainment = allEdges.filter(
       (e) => e.type === 'containment' && visibleIds.has(e.source) && visibleIds.has(e.target)
     );
-    const layout = getLayoutedNodes(visibleRawNodes, visibleContainment);
+    const layout = getLayoutedNodes(
+      visibleRawNodes,
+      visibleContainment,
+      hierarchyMeta.descendantCountOf,
+      lastExpandedNodeId
+    );
     const annotatedNodes = layout.layoutedNodes.map((n) => ({
       ...n,
       data: {
@@ -579,7 +636,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       edgeRoutes: layout.edgeRoutes,
       visibleIds,
     };
-  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta]);
+  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId]);
 
   const renderedNodes = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
@@ -733,12 +790,16 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   }, [params.id, impactReport, rawNodes, hierarchyMeta]);
 
   const handleToggleCollapse = useCallback((nodeId: string) => {
+    const wasCollapsed = collapsedRef.current.has(nodeId);
     setCollapsedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(nodeId)) next.delete(nodeId);
+      if (wasCollapsed) next.delete(nodeId);
       else next.add(nodeId);
       return next;
     });
+    focusCounterRef.current += 1;
+    setExpandRequest({ nodeId, nonce: focusCounterRef.current });
+    setLastExpandedNodeId(wasCollapsed ? nodeId : null);
     clearDragState();
   }, [clearDragState]);
 
@@ -746,6 +807,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     (level: 'folders' | 'files' | 'all') => {
       setViewLevel(level);
       setCollapsedIds(computeCollapsedForLevel(level, rawNodes, hierarchyMeta));
+      setLastExpandedNodeId(null);
       clearDragState();
       setFitViewNonce((n) => n + 1);
     },
@@ -969,6 +1031,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             folderRegions={visibleGraph.folderRegions}
             selectedNodeId={selectedNodeId}
             focusRequest={focusRequest}
+            expandRequest={expandRequest}
             fitViewNonce={fitViewNonce}
             hasRightDrawer={Boolean(selectedNodeId)}
             onNodeClick={handleNodeClick}
