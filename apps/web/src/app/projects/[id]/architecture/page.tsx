@@ -10,6 +10,7 @@ import CustomNode from '@/components/CustomNode';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
 import GraphSearch, { SearchItem } from '@/components/GraphSearch';
+import CodeViewer from '@/components/CodeViewer';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -567,19 +568,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           <span className="text-[10px] text-gray-500 font-mono bg-gray-900 px-2 py-0.5 rounded border border-gray-800">Read-Only</span>
                         </div>
                         
-                        <div className="flex-1 bg-[#0d1117] rounded-xl overflow-hidden border border-gray-800 shadow-[inset_0_2px_15px_rgba(0,0,0,0.6)]">
-                          <div className="flex items-center px-4 py-2 bg-gray-900/80 border-b border-gray-800 backdrop-blur">
-                            <div className="flex space-x-2">
-                              <div className="w-2.5 h-2.5 rounded-full bg-red-500/80 shadow-[0_0_5px_rgba(239,68,68,0.5)]"></div>
-                              <div className="w-2.5 h-2.5 rounded-full bg-yellow-500/80 shadow-[0_0_5px_rgba(234,179,8,0.5)]"></div>
-                              <div className="w-2.5 h-2.5 rounded-full bg-green-500/80 shadow-[0_0_5px_rgba(34,197,94,0.5)]"></div>
-                            </div>
-                            <div className="mx-auto text-[10px] text-gray-500 font-mono">{entityDetails.file_path.split('/').pop()}</div>
-                          </div>
-                          <pre className="p-5 overflow-x-auto text-[13px] text-gray-300 font-mono leading-relaxed h-[calc(100vh-320px)] custom-scrollbar">
-                            <code className="text-slate-200">{entityDetails.source_code || "// Source code could not be loaded or analyzed"}</code>
-                          </pre>
-                        </div>
+                        <CodeViewer
+                          code={entityDetails.source_code || '// Source code could not be loaded or analyzed'}
+                          filename={entityDetails.file_path.split('/').pop() || entityDetails.name}
+                          startLine={entityDetails.start_line || 1}
+                        />
                       </div>
                     )}
                   </motion.div>
