@@ -53,13 +53,52 @@ const DEFAULT_H = 64;
 const MIN_ZOOM = 0.02;
 const MAX_ZOOM = 2.5;
 
-const TYPE_STYLES: Record<string, { c1: string; c2: string; minimap: string }> = {
-  folder: { c1: '#c9a85a', c2: '#f3dfa2', minimap: '#f3dfa2' },
-  file: { c1: '#2fa89a', c2: '#5fd4c4', minimap: '#5fd4c4' },
-  module: { c1: '#5a5ee8', c2: '#8187ff', minimap: '#8187ff' },
-  class: { c1: '#3f8fd6', c2: '#7cc4f5', minimap: '#7cc4f5' },
-  function: { c1: '#8a74e8', c2: '#b49cf5', minimap: '#b49cf5' },
+const TYPE_STYLES: Record<
+  string,
+  { c1: string; c2: string; bgTop: string; bgBottom: string; rim: string; glow: string; pillBg: string; minimap: string }
+> = {
+  folder: {
+    c1: '#d4a341', c2: '#fde68a',
+    bgTop: '#1d1934', bgBottom: '#0d1124',
+    rim: 'rgba(253, 230, 138, 0.36)', glow: 'rgba(253, 230, 138, 0.16)', pillBg: 'rgba(253, 230, 138, 0.14)',
+    minimap: '#fde68a',
+  },
+  file: {
+    c1: '#14b8a6', c2: '#5eead4',
+    bgTop: '#102436', bgBottom: '#0a1224',
+    rim: 'rgba(94, 234, 212, 0.36)', glow: 'rgba(94, 234, 212, 0.16)', pillBg: 'rgba(94, 234, 212, 0.14)',
+    minimap: '#5eead4',
+  },
+  module: {
+    c1: '#6366f1', c2: '#a5b4fc',
+    bgTop: '#161b42', bgBottom: '#0b1026',
+    rim: 'rgba(165, 180, 252, 0.38)', glow: 'rgba(129, 140, 248, 0.18)', pillBg: 'rgba(129, 140, 248, 0.16)',
+    minimap: '#a5b4fc',
+  },
+  class: {
+    c1: '#0284c7', c2: '#7dd3fc',
+    bgTop: '#10203e', bgBottom: '#091124',
+    rim: 'rgba(125, 211, 252, 0.38)', glow: 'rgba(125, 211, 252, 0.18)', pillBg: 'rgba(125, 211, 252, 0.15)',
+    minimap: '#7dd3fc',
+  },
+  function: {
+    c1: '#9333ea', c2: '#d8b4fe',
+    bgTop: '#1d143c', bgBottom: '#0d0c24',
+    rim: 'rgba(216, 180, 254, 0.38)', glow: 'rgba(192, 132, 252, 0.18)', pillBg: 'rgba(192, 132, 252, 0.15)',
+    minimap: '#d8b4fe',
+  },
 };
+
+function edgeRelationLabel(edgeType: string): string {
+  if (edgeType === 'call') return 'calls';
+  if (edgeType === 'dependency') return 'imports';
+  if (edgeType === 'containment') return 'contains';
+  return edgeType;
+}
+
+type HoverTip =
+  | { kind: 'node'; x: number; y: number; name: string; type: string }
+  | { kind: 'edge'; x: number; y: number; source: string; target: string; rel: string; color: string };
 
 function drawRoundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const rad = Math.min(r, w / 2, h / 2);
@@ -151,7 +190,7 @@ export default function ArchitectureCanvas({
 
   const [showMinimap, setShowMinimap] = useState(true);
   const [cursorStyle, setCursorStyle] = useState<'grab' | 'grabbing' | 'pointer'>('grab');
-  const [hoverTip, setHoverTip] = useState<{ x: number; y: number; name: string; type: string } | null>(null);
+  const [hoverTip, setHoverTip] = useState<HoverTip | null>(null);
 
   // Latest props in refs so RAF render loop never re-binds listeners
   const nodesRef = useRef<CanvasNode[]>(nodes);
@@ -163,6 +202,7 @@ export default function ArchitectureCanvas({
   const nodeMapRef = useRef<Map<string, CanvasNode>>(new Map());
   const boundsRef = useRef({ minX: 0, minY: 0, maxX: 1000, maxY: 600 });
   const hoveredIdRef = useRef<string | null>(null);
+  const hoveredEdgeIdRef = useRef<string | null>(null);
 
   const camRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const targetCamRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
@@ -413,6 +453,8 @@ export default function ArchitectureCanvas({
       >();
       const topEdges: { sx: number; sy: number; tx: number; ty: number; edge: CanvasEdge }[] = [];
 
+      const hovEdgeId = hoveredEdgeIdRef.current;
+
       for (const e of allEdges) {
         const sNode = nodeMap.get(e.source);
         const tNode = nodeMap.get(e.target);
@@ -434,8 +476,8 @@ export default function ArchitectureCanvas({
           continue;
         }
 
-        if (e.highlighted) {
-          topEdges.push({ sx, sy, tx, ty, edge: e });
+        if (e.highlighted || e.id === hovEdgeId) {
+          topEdges.push({ sx, sy, tx, ty, edge: { ...e, highlighted: true, opacity: 1 } });
           continue;
         }
         const key = `${e.color}|${e.strokeWidth}|${e.opacity}|${e.dashed ? 1 : 0}|${e.arrow ? 1 : 0}`;
@@ -453,6 +495,28 @@ export default function ArchitectureCanvas({
         }
         bucket.segments.push([sx, sy, tx, ty]);
       }
+
+      const drawEdgeLabelPill = (mx: number, my: number, label: string, color: string) => {
+        const fontPx = Math.min(24, Math.max(10.5, 10.5 * invZ));
+        ctx.save();
+        ctx.font = `600 ${fontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        const textW = ctx.measureText(label).width;
+        const padX = fontPx * 0.65;
+        const padY = fontPx * 0.35;
+        const bw = textW + padX * 2;
+        const bh = fontPx + padY * 2;
+        drawRoundRectPath(ctx, mx - bw / 2, my - bh / 2, bw, bh, bh / 2);
+        ctx.fillStyle = 'rgba(8, 13, 34, 0.94)';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, 1.1 * invZ);
+        ctx.strokeStyle = color;
+        ctx.stroke();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, mx, my);
+        ctx.restore();
+      };
 
       const curveControlTarget = (sx: number, sy: number, tx: number, ty: number): [number, number] => {
         if (zoom < 0.35 || Math.abs(tx - sx) < 4) return [sx, sy];
@@ -535,11 +599,21 @@ export default function ArchitectureCanvas({
         ctx.restore();
       }
 
-      // Nodes with semantic zoom Level-of-Detail (LOD)
+      // Edge relation badges on highlighted edges + moderate zoom call/dependency edges
+      if (topEdges.length > 0 && topEdges.length <= 28) {
+        for (const { sx, sy, tx, ty, edge } of topEdges) {
+          if (zoom >= 0.2 || edge.id === hovEdgeId) {
+            drawEdgeLabelPill((sx + tx) / 2, (sy + ty) / 2, edgeRelationLabel(edge.type), edge.color);
+          }
+        }
+      }
+
+      // Nodes with semantic zoom Level-of-Detail (LOD) & jewel glass card design
       const selId = selectedRef.current;
       const hovId = hoveredIdRef.current;
-      const lod = zoom < 0.22 ? 0 : zoom < 0.45 ? 1 : 2;
+      const lod = zoom < 0.2 ? 0 : zoom < 0.56 ? 1 : 2;
       const invLine = Math.max(1, invZ);
+      const landmarkPills: { x: number; y: number; text: string; color: string }[] = [];
 
       for (const n of nodesRef.current) {
         const nx = n.position.x;
@@ -559,112 +633,206 @@ export default function ArchitectureCanvas({
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
 
-        let borderColor = 'rgba(255, 255, 255, 0.12)';
-        let borderW = 1;
+        let borderColor = palette.rim;
+        let borderW = 1.35;
+        let auraColor = palette.glow;
+        let auraWidth = 3;
         if (impactDepth === 1) {
-          borderColor = '#f43f5e';
-          borderW = 2;
+          borderColor = '#fb7185';
+          borderW = 2.2;
+          auraColor = 'rgba(244, 63, 94, 0.34)';
+          auraWidth = 6;
         } else if (impactDepth !== null && impactDepth >= 2) {
           borderColor = '#fbbf24';
           borderW = 2;
+          auraColor = 'rgba(251, 191, 36, 0.28)';
+          auraWidth = 5;
         } else if (isSelected) {
           borderColor = '#a8adff';
-          borderW = 2;
+          borderW = 2.4;
+          auraColor = 'rgba(129, 140, 248, 0.36)';
+          auraWidth = 6;
         } else if (isHovered) {
-          borderColor = 'rgba(255, 255, 255, 0.36)';
-          borderW = 1.5;
+          borderColor = '#ffffff';
+          borderW = 1.8;
+          auraColor = 'rgba(255, 255, 255, 0.22)';
+          auraWidth = 4.5;
         } else if (data.showHealth && data.type !== 'folder' && data.type !== 'file') {
-          if (instability >= 0.7) borderColor = 'rgba(251, 113, 133, 0.75)';
-          else if (pagerank >= 0.5) borderColor = 'rgba(252, 211, 77, 0.75)';
+          if (instability >= 0.7) {
+            borderColor = 'rgba(251, 113, 133, 0.85)';
+            auraColor = 'rgba(251, 113, 133, 0.22)';
+          } else if (pagerank >= 0.5) {
+            borderColor = 'rgba(252, 211, 77, 0.85)';
+            auraColor = 'rgba(252, 211, 77, 0.22)';
+          }
         }
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
 
         if (lod === 0) {
-          // Ultra-fast overview block
-          ctx.fillStyle = '#0d1430';
+          ctx.fillStyle = palette.bgTop;
           ctx.fillRect(nx, ny, nw, nh);
           ctx.fillStyle = palette.c2;
-          ctx.fillRect(nx, ny, 14, nh);
-          ctx.strokeStyle = isSelected || impactDepth !== null ? borderColor : 'rgba(255,255,255,0.16)';
-          ctx.lineWidth = (isSelected ? 2.5 : 1) * invLine;
+          ctx.fillRect(nx, ny, 20, nh);
+          ctx.strokeStyle = isSelected || isHovered || impactDepth !== null ? borderColor : palette.rim;
+          ctx.lineWidth = (isSelected || isHovered ? 2.6 : 1.3) * invLine;
           ctx.strokeRect(nx, ny, nw, nh);
+
+          if (
+            !data.dimmed &&
+            (data.type === 'folder' || data.type === 'file' || isSelected || isHovered || impactDepth !== null)
+          ) {
+            landmarkPills.push({
+              x: nx + nw / 2,
+              y: ny - 8 * invZ,
+              text: data.name || '',
+              color: isSelected || impactDepth !== null ? borderColor : palette.c2,
+            });
+          }
           ctx.restore();
           continue;
         }
 
-        // LOD 1 & LOD 2 rounded card
+        // Ambient glow halo around card
+        drawRoundRectPath(ctx, nx, ny, nw, nh, 13);
+        ctx.strokeStyle = auraColor;
+        ctx.lineWidth = auraWidth;
+        ctx.stroke();
+
+        // Rich vertical jewel-toned card gradient
+        const cardGrad = ctx.createLinearGradient(nx, ny, nx, ny + nh);
+        cardGrad.addColorStop(0, palette.bgTop);
+        cardGrad.addColorStop(1, palette.bgBottom);
         drawRoundRectPath(ctx, nx, ny, nw, nh, 12);
-        ctx.fillStyle = '#0d1430';
+        ctx.fillStyle = cardGrad;
         ctx.fill();
+
+        // Sharp outer rim
         ctx.lineWidth = borderW;
         ctx.strokeStyle = borderColor;
         ctx.stroke();
 
+        // Top inner specular highlight sheen
+        ctx.beginPath();
+        ctx.moveTo(nx + 14, ny + 1);
+        ctx.lineTo(nx + nw - 14, ny + 1);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Left luminous type accent ribbon
+        drawRoundRectPath(ctx, nx + 5, ny + 11, 3.5, nh - 22, 2);
+        ctx.fillStyle = palette.c2;
+        ctx.fill();
+
         if (lod === 1) {
-          // Medium zoom: clean accent chip + single-line label
-          drawRoundRectPath(ctx, nx + 12, ny + 18, 8, 28, 4);
-          ctx.fillStyle = palette.c2;
-          ctx.fill();
-          ctx.font = '600 13px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-          ctx.fillStyle = '#f1f5f9';
+          // Light/medium zoom: screen-readable adaptive typography (~11.5 CSS px minimum!)
+          const fontPx = Math.min(28, Math.max(15, 11.2 * invZ));
+          ctx.font = `600 ${fontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+          ctx.fillStyle = '#f8fafc';
           ctx.textBaseline = 'middle';
-          ctx.fillText(fitText(ctx, data.name || '', nw - 38), nx + 28, ny + nh / 2);
+          ctx.fillText(fitText(ctx, data.name || '', nw - 30), nx + 18, ny + nh / 2);
           ctx.restore();
           continue;
         }
 
-        // LOD 2: Full crisp detail card
-        drawRoundRectPath(ctx, nx + 14, ny + 15, 34, 34, 8);
-        const grad = ctx.createLinearGradient(nx + 14, ny + 15, nx + 48, ny + 49);
-        grad.addColorStop(0, palette.c1);
-        grad.addColorStop(1, palette.c2);
-        ctx.fillStyle = grad;
+        // LOD 2: Eye-catching full detail card
+        drawRoundRectPath(ctx, nx + 16, ny + 14, 36, 36, 9);
+        const iconGrad = ctx.createLinearGradient(nx + 16, ny + 14, nx + 52, ny + 50);
+        iconGrad.addColorStop(0, palette.c1);
+        iconGrad.addColorStop(1, palette.c2);
+        ctx.fillStyle = iconGrad;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
         ctx.lineWidth = 1;
         ctx.stroke();
-        drawTypeGlyph(ctx, data.type, nx + 31, ny + 32);
+        drawTypeGlyph(ctx, data.type, nx + 34, ny + 32);
 
-        // Type label
-        ctx.font = '700 10px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillStyle = '#94a3b8';
+        // Colored Type Pill Badge
+        const typeText = (data.type || 'node').toUpperCase();
+        ctx.font = '700 9.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+        const pillW = Math.min(72, ctx.measureText(typeText).width + 12);
+        drawRoundRectPath(ctx, nx + 60, ny + 12, pillW, 15, 4);
+        ctx.fillStyle = palette.pillBg;
+        ctx.fill();
+        ctx.fillStyle = palette.c2;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(typeText, nx + 66, ny + 19.5);
+
+        // Crisp Adaptive Name
+        const nameFontPx = Math.min(18, Math.max(13.5, 11 * invZ));
+        ctx.font = `600 ${nameFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillStyle = '#f8fafc';
         ctx.textBaseline = 'top';
-        ctx.fillText((data.type || 'node').toUpperCase(), nx + 58, ny + 14);
-
-        // Entity name
-        ctx.font = '600 13.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.fillStyle = '#f1f5f9';
-        ctx.fillText(fitText(ctx, data.name || '', nw - 82), nx + 58, ny + 30);
+        ctx.fillText(fitText(ctx, data.name || '', nw - 84), nx + 60, ny + 32);
 
         // Status / Impact / PR badge
         if (impactDepth !== null) {
-          const pillBg = impactDepth === 1 ? 'rgba(244, 63, 94, 0.22)' : 'rgba(245, 158, 11, 0.22)';
+          const pillBg = impactDepth === 1 ? 'rgba(244, 63, 94, 0.25)' : 'rgba(245, 158, 11, 0.25)';
           const pillFg = impactDepth === 1 ? '#fda4af' : '#fcd34d';
-          drawRoundRectPath(ctx, nx + nw - 32, ny + 8, 24, 16, 4);
+          drawRoundRectPath(ctx, nx + nw - 34, ny + 10, 26, 17, 5);
           ctx.fillStyle = pillBg;
           ctx.fill();
-          ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, monospace';
           ctx.fillStyle = pillFg;
           ctx.textBaseline = 'middle';
-          ctx.fillText(`${impactDepth}h`, nx + nw - 26, ny + 16);
+          ctx.fillText(`${impactDepth}h`, nx + nw - 28, ny + 18.5);
         } else if (data.showHealth && data.type !== 'folder' && data.type !== 'file') {
           const label = `PR ${Math.round(pagerank * 100)}`;
-          drawRoundRectPath(ctx, nx + nw - 44, ny + 8, 36, 16, 4);
-          ctx.fillStyle = 'rgba(255,255,255,0.06)';
+          drawRoundRectPath(ctx, nx + nw - 46, ny + 10, 38, 17, 5);
+          ctx.fillStyle = 'rgba(255,255,255,0.08)';
           ctx.fill();
-          ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
-          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillStyle = '#e2e8f0';
           ctx.textBaseline = 'middle';
-          ctx.fillText(label, nx + nw - 40, ny + 16);
+          ctx.fillText(label, nx + nw - 41, ny + 18.5);
         } else if (data.type !== 'folder' && data.type !== 'file' && data.type !== 'module') {
           ctx.beginPath();
-          ctx.arc(nx + nw - 12, ny + 13, 3, 0, Math.PI * 2);
+          ctx.arc(nx + nw - 13, ny + 16, 3.2, 0, Math.PI * 2);
           ctx.fillStyle = '#4ade80';
           ctx.fill();
         }
 
+        // Top & bottom socket anchor rings so connected lines clearly dock into the card
+        ctx.fillStyle = '#080d22';
+        ctx.strokeStyle = palette.c2;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(nx + nw / 2, ny, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(nx + nw / 2, ny + nh, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      // Draw readable floating landmark pills on top in LOD 0 (overview zoom)
+      if (lod === 0 && landmarkPills.length > 0) {
+        const lmFontPx = Math.min(64, 11 * invZ);
+        ctx.save();
+        ctx.font = `600 ${lmFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const maxLandmarks = Math.min(landmarkPills.length, 45);
+        for (let i = 0; i < maxLandmarks; i++) {
+          const lm = landmarkPills[i];
+          const label = lm.text.length > 22 ? `${lm.text.slice(0, 21)}…` : lm.text;
+          const tw = ctx.measureText(label).width;
+          const pw = tw + lmFontPx * 1.1;
+          const ph = lmFontPx * 1.55;
+          drawRoundRectPath(ctx, lm.x - pw / 2, lm.y - ph / 2, pw, ph, ph * 0.35);
+          ctx.fillStyle = 'rgba(8, 13, 34, 0.9)';
+          ctx.fill();
+          ctx.lineWidth = Math.max(1, 1.1 * invZ);
+          ctx.strokeStyle = lm.color;
+          ctx.stroke();
+          ctx.fillStyle = '#f1f5f9';
+          ctx.fillText(label, lm.x, lm.y);
+        }
         ctx.restore();
       }
 
@@ -729,6 +897,7 @@ export default function ArchitectureCanvas({
       tgt.x = mx - worldX * nextZoom;
       tgt.y = my - worldY * nextZoom;
       tgt.zoom = nextZoom;
+      hoveredEdgeIdRef.current = null;
       setHoverTip((prev) => (prev ? null : prev));
       scheduleFrame();
     };
@@ -747,6 +916,52 @@ export default function ArchitectureCanvas({
         }
       }
       return null;
+    };
+
+    const hitTestEdge = (sx: number, sy: number): { edge: CanvasEdge; srcName: string; tgtName: string } | null => {
+      const cam = camRef.current;
+      const wx = (sx - cam.x) / cam.zoom;
+      const wy = (sy - cam.y) / cam.zoom;
+      const thresh = Math.max(9, 10 / cam.zoom);
+      const map = nodeMapRef.current;
+      let best: { edge: CanvasEdge; srcName: string; tgtName: string; dist: number } | null = null;
+
+      for (const e of edgesRef.current) {
+        const sNode = map.get(e.source);
+        const tNode = map.get(e.target);
+        if (!sNode || !tNode) continue;
+        const x1 = sNode.position.x + (sNode.width ?? DEFAULT_W) / 2;
+        const y1 = sNode.position.y + (sNode.height ?? DEFAULT_H);
+        const x2 = tNode.position.x + (tNode.width ?? DEFAULT_W) / 2;
+        const y2 = tNode.position.y;
+        if (
+          wx < Math.min(x1, x2) - thresh ||
+          wx > Math.max(x1, x2) + thresh ||
+          wy < Math.min(y1, y2) - thresh ||
+          wy > Math.max(y1, y2) + thresh
+        ) {
+          continue;
+        }
+        // Sample 5 points along vertical cubic Bezier for accurate hit distance
+        const dy = Math.max(24, Math.abs(y2 - y1) * 0.45);
+        const cx1 = x1;
+        const cy1 = y1 + dy;
+        const cx2 = x2;
+        const cy2 = y2 - dy;
+        let minD = Infinity;
+        for (let step = 0; step <= 6; step++) {
+          const t = step / 6;
+          const u = 1 - t;
+          const px = u * u * u * x1 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x2;
+          const py = u * u * u * y1 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y2;
+          const d = Math.hypot(wx - px, wy - py);
+          if (d < minD) minD = d;
+        }
+        if (minD <= thresh && (!best || minD < best.dist)) {
+          best = { edge: e, srcName: sNode.data.name, tgtName: tNode.data.name, dist: minD };
+        }
+      }
+      return best ? { edge: best.edge, srcName: best.srcName, tgtName: best.tgtName } : null;
     };
 
     let draggingMode: 'none' | 'pan' | 'node' = 'none';
@@ -813,16 +1028,30 @@ export default function ArchitectureCanvas({
         return;
       }
 
-      // Hover detection when idle (update React tooltip only when hovered node changes)
+      // Hover detection when idle (update React tooltip only when hovered node or edge changes)
       const hit = hitTest(sx, sy);
-      const nextId = hit ? hit.id : null;
-      if (hoveredIdRef.current !== nextId) {
-        hoveredIdRef.current = nextId;
+      const nextNodeId = hit ? hit.id : null;
+      const hitEdge = !hit ? hitTestEdge(sx, sy) : null;
+      const nextEdgeId = hitEdge ? hitEdge.edge.id : null;
+
+      if (hoveredIdRef.current !== nextNodeId || hoveredEdgeIdRef.current !== nextEdgeId) {
+        hoveredIdRef.current = nextNodeId;
+        hoveredEdgeIdRef.current = nextEdgeId;
         setCursorStyle(hit ? 'pointer' : 'grab');
-        if (hit && camRef.current.zoom < 0.5) {
+        if (hit && camRef.current.zoom < 0.65) {
           const cardScreenX = hit.position.x * camRef.current.zoom + camRef.current.x;
           const cardScreenY = hit.position.y * camRef.current.zoom + camRef.current.y;
-          setHoverTip({ x: cardScreenX, y: cardScreenY, name: hit.data.name, type: hit.data.type });
+          setHoverTip({ kind: 'node', x: cardScreenX, y: cardScreenY, name: hit.data.name, type: hit.data.type });
+        } else if (hitEdge) {
+          setHoverTip({
+            kind: 'edge',
+            x: sx,
+            y: sy,
+            source: hitEdge.srcName,
+            target: hitEdge.tgtName,
+            rel: edgeRelationLabel(hitEdge.edge.type),
+            color: hitEdge.edge.color,
+          });
         } else {
           setHoverTip(null);
         }
@@ -948,13 +1177,29 @@ export default function ArchitectureCanvas({
         className="block w-full h-full"
       />
 
-      {hoverTip && (
+      {hoverTip && hoverTip.kind === 'node' && (
         <div
           className="pointer-events-none absolute z-20 px-2.5 py-1 rounded-md bg-slate-950/95 border border-white/15 text-xs text-slate-100 shadow-lg whitespace-nowrap"
-          style={{ left: Math.min(hoverTip.x + 12, sizeRef.current.w - 200), top: Math.max(8, hoverTip.y - 28) }}
+          style={{ left: Math.min(hoverTip.x + 12, sizeRef.current.w - 220), top: Math.max(8, hoverTip.y - 30) }}
         >
           <span className="uppercase text-[10px] text-indigo-300 font-semibold mr-1.5">{hoverTip.type}</span>
           <span className="font-mono">{hoverTip.name}</span>
+        </div>
+      )}
+
+      {hoverTip && hoverTip.kind === 'edge' && (
+        <div
+          className="pointer-events-none absolute z-20 px-3 py-1.5 rounded-lg bg-slate-950/95 border border-white/20 text-xs text-slate-100 shadow-xl whitespace-nowrap flex items-center gap-2"
+          style={{ left: Math.min(hoverTip.x + 14, sizeRef.current.w - 320), top: Math.max(8, hoverTip.y - 34) }}
+        >
+          <span className="font-mono text-slate-200 max-w-[120px] truncate">{hoverTip.source}</span>
+          <span
+            className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide border"
+            style={{ color: hoverTip.color, borderColor: hoverTip.color, backgroundColor: 'rgba(13,20,48,0.9)' }}
+          >
+            {hoverTip.rel} →
+          </span>
+          <span className="font-mono text-white max-w-[120px] truncate">{hoverTip.target}</span>
         </div>
       )}
 
