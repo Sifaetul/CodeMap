@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
 from datetime import timedelta
@@ -16,14 +17,15 @@ limiter = Limiter(key_func=get_remote_address)
 @router.post("/register", response_model=UserResponse)
 @limiter.limit("5/minute")
 def register(request: Request, user_in: UserCreate, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == user_in.email).first()
+    normalized_email = user_in.email.strip().lower()
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if user:
         raise HTTPException(
             status_code=400,
             detail="The user with this email already exists in the system.",
         )
     user = User(
-        email=user_in.email,
+        email=normalized_email,
         hashed_password=get_password_hash(user_in.password),
     )
     db.add(user)
@@ -34,7 +36,8 @@ def register(request: Request, user_in: UserCreate, db: Session = Depends(get_db
 @router.post("/login", response_model=Token)
 @limiter.limit("10/minute")
 def login(request: Request, db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()):
-    user = db.query(User).filter(User.email == form_data.username).first()
+    normalized_email = form_data.username.strip().lower()
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     elif not user.is_active:
