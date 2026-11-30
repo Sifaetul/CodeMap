@@ -10,6 +10,8 @@ type Summary = {
   files: number;
   test_files?: number;
   generated_files?: number;
+  api_endpoints?: number;
+  database_entities?: number;
   modules: number;
   classes: number;
   functions: number;
@@ -119,6 +121,16 @@ export default function AnalysisSummary({ projectId, refreshKey }: { projectId: 
           {(summary.generated_files ?? 0) > 0 && (
             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
               {summary.generated_files} generated
+            </span>
+          )}
+          {(summary.api_endpoints ?? 0) > 0 && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+              {summary.api_endpoints} API {summary.api_endpoints === 1 ? 'route' : 'routes'}
+            </span>
+          )}
+          {(summary.database_entities ?? 0) > 0 && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+              {summary.database_entities} DB {summary.database_entities === 1 ? 'model' : 'models'}
             </span>
           )}
         </div>

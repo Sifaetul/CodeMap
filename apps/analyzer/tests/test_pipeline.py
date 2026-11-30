@@ -298,3 +298,58 @@ def test_pipeline_classifies_test_and_generated_files_and_excludes_tests_from_de
         assert not any("test_feature_behavior" in d for d in dead_descs)
         assert not any("generatedBundle" in d for d in dead_descs)
         db.close()
+
+
+def test_pipeline_discovers_api_endpoints_and_database_entities():
+    from packages.shared.models import ApiEndpoint, DatabaseEntity
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.makedirs(os.path.join(temp_dir, "backend"), exist_ok=True)
+        os.makedirs(os.path.join(temp_dir, "web", "app", "api", "health"), exist_ok=True)
+
+        with open(os.path.join(temp_dir, "backend", "models.py"), "w", encoding="utf-8") as f:
+            f.write("""
+class OrderRecord(Base):
+    __tablename__ = "orders"
+    id = Column(String)
+""")
+
+        with open(os.path.join(temp_dir, "backend", "routes.py"), "w", encoding="utf-8") as f:
+            f.write("""
+router = APIRouter(prefix="/api/orders")
+
+@router.get("/{order_id}")
+async def get_order(order_id: str):
+    return {"id": order_id}
+""")
+
+        with open(os.path.join(temp_dir, "web", "app", "api", "health", "route.ts"), "w", encoding="utf-8") as f:
+            f.write("export async function GET() { return Response.json({ ok: true }); }\n")
+
+        db = TestingSessionLocal()
+        snapshot_id = str(uuid.uuid4())
+        job = AnalysisJob(id=uuid.uuid4(), snapshot_id=uuid.UUID(snapshot_id), status="PENDING")
+        db.add(job)
+        db.commit()
+
+        run_analysis_pipeline(db, snapshot_id, temp_dir, job)
+        assert job.status == "COMPLETED"
+
+        endpoints = db.query(ApiEndpoint).filter(ApiEndpoint.snapshot_id == uuid.UUID(snapshot_id)).all()
+        routes = {(e.method, e.route, e.framework) for e in endpoints}
+        assert ("GET", "/api/orders/{order_id}", "fastapi") in routes
+        assert ("GET", "/api/health", "nextjs") in routes
+
+        models = db.query(DatabaseEntity).filter(DatabaseEntity.snapshot_id == uuid.UUID(snapshot_id)).all()
+        assert any(m.name == "orders" and m.type == "Model" for m in models)
+
+        # Endpoint handler should not be flagged as dead code
+        dead_descs = [
+            f.description
+            for f in db.query(AnalysisFinding).filter(
+                AnalysisFinding.snapshot_id == uuid.UUID(snapshot_id),
+                AnalysisFinding.type == "DEAD_CODE",
+            ).all()
+        ]
+        assert not any("get_order" in d for d in dead_descs)
+        db.close()

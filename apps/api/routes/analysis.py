@@ -4,11 +4,31 @@ from uuid import UUID
 from typing import List, Dict, Any
 from apps.api.core.deps import get_db, get_current_user
 from sqlalchemy import func
-from packages.shared.models import AnalysisJob, User, Project, Repository, RepositorySnapshot, AnalysisFinding
+from packages.shared.models import (
+    AnalysisFinding,
+    AnalysisJob,
+    ApiEndpoint,
+    DatabaseEntity,
+    Project,
+    Repository,
+    RepositorySnapshot,
+    User,
+)
 from packages.shared.models.code_entity import File, CodeEntity
 from packages.shared.models.relationship import CallRelationship, Dependency
 
 router = APIRouter()
+
+
+def _latest_completed_snapshot(db: Session, project_id: UUID):
+    return (
+        db.query(RepositorySnapshot)
+        .join(Repository, RepositorySnapshot.repository_id == Repository.id)
+        .join(AnalysisJob, AnalysisJob.snapshot_id == RepositorySnapshot.id)
+        .filter(Repository.project_id == project_id, AnalysisJob.status == "COMPLETED")
+        .order_by(RepositorySnapshot.created_at.desc())
+        .first()
+    )
 
 @router.get("/{job_id}")
 def get_job_status(job_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -74,14 +94,7 @@ def get_project_summary(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    snapshot = (
-        db.query(RepositorySnapshot)
-        .join(Repository, RepositorySnapshot.repository_id == Repository.id)
-        .join(AnalysisJob, AnalysisJob.snapshot_id == RepositorySnapshot.id)
-        .filter(Repository.project_id == project.id, AnalysisJob.status == "COMPLETED")
-        .order_by(RepositorySnapshot.created_at.desc())
-        .first()
-    )
+    snapshot = _latest_completed_snapshot(db, project.id)
     if not snapshot:
         return None
     sid = snapshot.id
@@ -115,6 +128,8 @@ def get_project_summary(
         "functions": entity_counts.get("function", 0) + entity_counts.get("method", 0),
         "calls": db.query(func.count(CallRelationship.id)).filter(CallRelationship.snapshot_id == sid).scalar() or 0,
         "imports": db.query(func.count(Dependency.id)).filter(Dependency.snapshot_id == sid).scalar() or 0,
+        "api_endpoints": db.query(func.count(ApiEndpoint.id)).filter(ApiEndpoint.snapshot_id == sid).scalar() or 0,
+        "database_entities": db.query(func.count(DatabaseEntity.id)).filter(DatabaseEntity.snapshot_id == sid).scalar() or 0,
         "languages": languages,
         "finding_counts": finding_counts,
         "findings": [
@@ -149,3 +164,64 @@ def get_project_findings(
         }
         for f in findings
     ]
+
+
+@router.get("/projects/{project_id}/inventory")
+def get_project_inventory(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Discovered API endpoints and ORM database models for the latest completed snapshot."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    snapshot = _latest_completed_snapshot(db, project.id)
+    if not snapshot:
+        return {"snapshot_id": None, "api_endpoints": [], "database_entities": []}
+
+    endpoints_rows = (
+        db.query(ApiEndpoint, CodeEntity, File)
+        .join(CodeEntity, ApiEndpoint.entity_id == CodeEntity.id)
+        .join(File, CodeEntity.file_id == File.id)
+        .filter(ApiEndpoint.snapshot_id == snapshot.id)
+        .all()
+    )
+    model_rows = (
+        db.query(DatabaseEntity, CodeEntity, File)
+        .join(CodeEntity, DatabaseEntity.entity_id == CodeEntity.id)
+        .join(File, CodeEntity.file_id == File.id)
+        .filter(DatabaseEntity.snapshot_id == snapshot.id)
+        .all()
+    )
+
+    return {
+        "snapshot_id": str(snapshot.id),
+        "api_endpoints": [
+            {
+                "id": str(ep.id),
+                "method": ep.method,
+                "route": ep.route,
+                "framework": ep.framework,
+                "confidence": ep.confidence,
+                "entity_id": str(ce.id),
+                "handler_name": ce.name,
+                "file_path": f.path,
+                "line": ce.start_line,
+            }
+            for ep, ce, f in endpoints_rows
+        ],
+        "database_entities": [
+            {
+                "id": str(model.id),
+                "name": model.name,
+                "type": model.type,
+                "entity_id": str(ce.id),
+                "class_name": ce.name,
+                "file_path": f.path,
+                "line": ce.start_line,
+            }
+            for model, ce, f in model_rows
+        ],
+    }

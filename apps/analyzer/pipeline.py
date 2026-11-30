@@ -1,9 +1,10 @@
 from sqlalchemy.orm import Session
 from packages.shared.models import (
     AnalysisJob, File, CodeEntity, ClassEntity, FunctionEntity, Module,
-    Dependency, CallRelationship, AnalysisFinding
+    Dependency, CallRelationship, AnalysisFinding, ApiEndpoint, DatabaseEntity
 )
 from apps.analyzer.scanner import RepositoryScanner
+from apps.analyzer.discovery import discover_endpoints_and_models
 from apps.analyzer.parsers import get_parser_for_path, detect_language
 from apps.analyzer.algorithms import (
     detect_cycles, compute_pagerank, compute_coupling_metrics,
@@ -227,6 +228,7 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
             entity_id_map = {}
             qualified_entity_map = {}
             class_id_map = {}
+            line_entity_map = {}
             
             for ent in result["entities"]:
                 parent_id = class_id_map.get(ent.get("scope"), module_ce.id) if ent.get("scope") else module_ce.id
@@ -246,6 +248,8 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                     entity_id_map[ent["name"]] = ce.id
                 if ent.get("qualified_name"):
                     qualified_entity_map[ent["qualified_name"]] = ce.id
+                if ent.get("start_line"):
+                    line_entity_map[(ent["name"], ent["start_line"])] = ce.id
                 all_entity_ids.append(str(ce.id))
                 
                 if (
@@ -279,6 +283,38 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                             evidence={"file": rel_path, "entity": ent["name"], "complexity": complexity},
                             confidence=0.95,
                         ))
+
+            # Discover API route endpoints and ORM database models
+            if not file_record.is_test and not file_record.is_generated:
+                discovered = discover_endpoints_and_models(content, rel_path, file_record.language)
+                for ep in discovered["endpoints"]:
+                    ep_entity_id = (
+                        line_entity_map.get((ep["target_name"], ep["start_line"]))
+                        or (entity_id_map.get(ep["target_name"]) if ep.get("target_name") else None)
+                        or module_ce.id
+                    )
+                    entrypoint_ids.add(str(ep_entity_id))
+                    db.add(ApiEndpoint(
+                        snapshot_id=parsed_snapshot_uuid,
+                        entity_id=ep_entity_id,
+                        method=ep["method"],
+                        route=ep["route"],
+                        framework=ep.get("framework"),
+                        confidence=ep.get("confidence", 0.9),
+                    ))
+                for model_info in discovered["db_entities"]:
+                    model_entity_id = (
+                        line_entity_map.get((model_info["target_name"], model_info["start_line"]))
+                        or entity_id_map.get(model_info["target_name"])
+                        or module_ce.id
+                    )
+                    entrypoint_ids.add(str(model_entity_id))
+                    db.add(DatabaseEntity(
+                        snapshot_id=parsed_snapshot_uuid,
+                        entity_id=model_entity_id,
+                        name=model_info["name"],
+                        type=model_info["type"],
+                    ))
             
             parsed_results.append({
                 "file_id": file_record.id,
