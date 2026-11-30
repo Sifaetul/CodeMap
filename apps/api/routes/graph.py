@@ -153,12 +153,10 @@ def get_project_graph(
 
 import os
 from packages.shared.models.code_entity import File
-from packages.shared.utils.workspace import get_workspace_dir, read_snapshot_file
+from packages.shared.utils.workspace import get_workspace_dir, is_within_directory, read_snapshot_file
 
 def _is_safe_path(target_path: str, base_dir: str) -> bool:
-    abs_target = os.path.abspath(target_path)
-    abs_base = os.path.abspath(base_dir)
-    return abs_target.startswith(abs_base)
+    return is_within_directory(target_path, base_dir)
 
 @router.get("/{project_id}/entities/{entity_id}")
 def get_entity_details(
