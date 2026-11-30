@@ -333,7 +333,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           </div>
         </div>
         <div className="flex-1 flex justify-center px-6">
-          <GraphSearch items={searchItems} onPick={focusNode} />
+          <GraphSearch items={searchItems} onPick={focusNode} projectId={params.id} />
         </div>
         <div className="flex items-center gap-2">
           <button

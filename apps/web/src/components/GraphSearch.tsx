@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { Trie } from '@/lib/trie';
 
-export type SearchItem = { id: string; name: string; type: string };
+export type SearchItem = { id: string; name: string; type: string; file_path?: string; semantic?: boolean };
 
 const TYPE_STYLES: Record<string, string> = {
   folder: 'bg-[#f3dfa2]/15 text-[#f3dfa2]',
@@ -16,10 +16,19 @@ const TYPE_STYLES: Record<string, string> = {
 
 // Search box for the architecture map, backed by a trie so results update instantly
 // even on graphs with thousands of nodes.
-export default function GraphSearch({ items, onPick }: { items: SearchItem[]; onPick: (id: string) => void }) {
+export default function GraphSearch({
+  items,
+  onPick,
+  projectId,
+}: {
+  items: SearchItem[];
+  onPick: (id: string) => void;
+  projectId?: string;
+}) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [semanticHits, setSemanticHits] = useState<SearchItem[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -29,7 +38,53 @@ export default function GraphSearch({ items, onPick }: { items: SearchItem[]; on
     return t;
   }, [items]);
 
-  const results = useMemo(() => trie.search(query, 12, (i) => i.name), [trie, query]);
+  const trieResults = useMemo(() => trie.search(query, 10, (i) => i.name), [trie, query]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!projectId || trimmed.length < 3 || (!trimmed.includes(' ') && trieResults.length >= 4)) {
+      setSemanticHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const res = await fetch(
+          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${projectId}/search?q=${encodeURIComponent(trimmed)}&limit=6`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const hits: SearchItem[] = (data.results || []).map((r: any) => ({
+          id: r.id,
+          name: r.name,
+          type: r.type,
+          file_path: r.file_path,
+          semantic: true,
+        }));
+        if (!cancelled) setSemanticHits(hits);
+      } catch {
+        // Keep local trie results if backend search fails
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, projectId, trieResults.length]);
+
+  const results = useMemo(() => {
+    const seen = new Set(trieResults.map((r) => r.id));
+    const merged = [...trieResults];
+    semanticHits.forEach((h) => {
+      if (!seen.has(h.id)) {
+        seen.add(h.id);
+        merged.push(h);
+      }
+    });
+    return merged.slice(0, 12);
+  }, [trieResults, semanticHits]);
 
   useEffect(() => setActive(0), [query]);
 
@@ -101,9 +156,14 @@ export default function GraphSearch({ items, onPick }: { items: SearchItem[]; on
                     onClick={() => pick(item)}
                     className={`w-full flex items-center justify-between gap-3 px-4 py-2 text-left text-sm ${idx === active ? 'bg-gray-800 text-white' : 'text-gray-300'}`}
                   >
-                    <span className="truncate">{item.name}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate">{item.name}</div>
+                      {item.semantic && item.file_path && (
+                        <div className="text-[11px] text-slate-500 font-mono truncate">{item.file_path}</div>
+                      )}
+                    </div>
                     <span className={`shrink-0 text-[10px] uppercase tracking-wider px-2 py-0.5 rounded ${TYPE_STYLES[item.type] || 'bg-gray-800 text-gray-400'}`}>
-                      {item.type}
+                      {item.semantic ? `match · ${item.type}` : item.type}
                     </span>
                   </button>
                 </li>
