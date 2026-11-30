@@ -125,3 +125,24 @@ def test_entity_details_cross_project_isolation(client, db):
 
     res_ent = client.get(f"/api/projects/{p2_id}/entities/{data['ent1_id']}", headers=h2)
     assert res_ent.status_code == 404
+
+
+def test_simulate_entity_impact(client, db):
+    data = setup_test_project_and_snapshot(client, db)
+    headers = data["headers"]
+    project_id = data["project_id"]
+
+    # ent1 (main) calls ent2 (helper), so changing ent2 impacts ent1
+    res = client.post(f"/api/projects/{project_id}/entities/{data['ent2_id']}/impact", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["target_name"] == "helper"
+    assert body["total_impacted"] == 1
+    assert body["direct_count"] == 1
+    assert body["impacted_nodes"][0]["id"] == data["ent1_id"]
+    assert body["impacted_nodes"][0]["depth"] == 1
+    assert "src/main.py" in body["affected_files"]
+
+    # File-level impact simulation works too
+    res_file = client.post(f"/api/projects/{project_id}/entities/file-{data['file1_id']}/impact", headers=headers)
+    assert res_file.status_code == 200

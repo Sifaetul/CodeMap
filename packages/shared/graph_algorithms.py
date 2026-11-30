@@ -163,6 +163,17 @@ def detect_dead_code(
     ]
 
 
+def classify_blast_risk(total_impacted: int) -> str:
+    """Classifies blast radius severity based on total upstream impacted components."""
+    if total_impacted >= 15:
+        return "CRITICAL"
+    if total_impacted >= 6:
+        return "HIGH"
+    if total_impacted >= 2:
+        return "MEDIUM"
+    return "LOW"
+
+
 def compute_blast_radius(
     target_id: str,
     edges: List[Tuple[str, str]],
@@ -200,22 +211,13 @@ def compute_blast_radius(
     transitive = sorted([nid for nid, d in depths.items() if d > 1])
     total = len(depths)
 
-    if total >= 15:
-        risk_level = "CRITICAL"
-    elif total >= 6:
-        risk_level = "HIGH"
-    elif total >= 2:
-        risk_level = "MEDIUM"
-    else:
-        risk_level = "LOW"
-
     return {
         "target_id": target_id,
         "max_depth": max_depth,
         "total_impacted": total,
         "direct_count": len(direct),
         "transitive_count": len(transitive),
-        "risk_level": risk_level,
+        "risk_level": classify_blast_risk(total),
         "direct_dependents": direct,
         "transitive_dependents": transitive,
         "depths": depths,

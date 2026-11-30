@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from uuid import UUID
 from typing import List, Dict, Any
@@ -293,4 +293,136 @@ def get_entity_details(
         "source_code": source_code,
         "callers": [{"id": str(c.id), "name": c.name, "type": c.type} for c in caller_entities],
         "callees": [{"id": str(c.id), "name": c.name, "type": c.type} for c in callee_entities]
+    }
+
+
+@router.post("/{project_id}/entities/{entity_id}/impact")
+def simulate_entity_impact(
+    project_id: UUID,
+    entity_id: str,
+    max_depth: int = Query(default=5, ge=1, le=10),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Computes transitive upstream blast radius for a code entity or file node."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    snapshot = (
+        db.query(RepositorySnapshot)
+        .join(Repository)
+        .filter(Repository.project_id == project.id)
+        .order_by(RepositorySnapshot.created_at.desc())
+        .first()
+    )
+    if not snapshot:
+        raise HTTPException(status_code=404, detail="No snapshot found for project")
+
+    from packages.shared.graph_algorithms import compute_blast_radius, classify_blast_risk
+
+    target_name = entity_id
+    seed_ids: List[str] = []
+
+    if entity_id.startswith("file-"):
+        try:
+            file_uuid = UUID(entity_id[len("file-"):])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid file UUID")
+        file_obj = db.query(File).filter(File.id == file_uuid, File.snapshot_id == snapshot.id).first()
+        if not file_obj:
+            raise HTTPException(status_code=404, detail="File not found")
+        target_name = file_obj.path
+        file_entities = db.query(CodeEntity).filter(CodeEntity.file_id == file_obj.id).all()
+        seed_ids = [str(e.id) for e in file_entities]
+    elif entity_id.startswith("folder-"):
+        folder_path = entity_id[len("folder-"):]
+        target_name = folder_path
+        folder_files = db.query(File).filter(
+            File.snapshot_id == snapshot.id,
+            File.path.startswith(folder_path + "/")
+        ).all()
+        if not folder_files:
+            raise HTTPException(status_code=404, detail="Folder not found")
+        file_ids = [f.id for f in folder_files]
+        seed_ids = [str(e.id) for e in db.query(CodeEntity).filter(CodeEntity.file_id.in_(file_ids)).all()]
+    else:
+        try:
+            ent_uuid = UUID(entity_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid entity UUID")
+        ent = db.query(CodeEntity).filter(CodeEntity.id == ent_uuid, CodeEntity.snapshot_id == snapshot.id).first()
+        if not ent:
+            raise HTTPException(status_code=404, detail="Entity not found")
+        target_name = ent.name
+        seed_ids = [str(ent.id)]
+
+    calls = db.query(CallRelationship).filter(CallRelationship.snapshot_id == snapshot.id).all()
+    deps = db.query(Dependency).filter(Dependency.snapshot_id == snapshot.id).all()
+    combined_edges = [
+        (str(c.caller_id), str(c.callee_id)) for c in calls if c.caller_id and c.callee_id
+    ] + [
+        (str(d.source_id), str(d.target_id)) for d in deps if d.source_id and d.target_id
+    ]
+
+    merged_depths: Dict[str, int] = {}
+    seed_set = set(seed_ids)
+    for sid in seed_ids:
+        res = compute_blast_radius(sid, combined_edges, max_depth=max_depth)
+        for nid, depth in res["depths"].items():
+            if nid in seed_set:
+                continue
+            if nid not in merged_depths or depth < merged_depths[nid]:
+                merged_depths[nid] = depth
+
+    impacted_uuids = [UUID(nid) for nid in merged_depths.keys()]
+    impacted_entities = (
+        db.query(CodeEntity, File.path)
+        .outerjoin(File, CodeEntity.file_id == File.id)
+        .filter(CodeEntity.id.in_(impacted_uuids))
+        .all()
+        if impacted_uuids
+        else []
+    )
+
+    impacted_nodes = sorted(
+        [
+            {
+                "id": str(ent.id),
+                "name": ent.name,
+                "type": ent.type,
+                "file_path": fpath or "",
+                "depth": merged_depths[str(ent.id)],
+            }
+            for ent, fpath in impacted_entities
+        ],
+        key=lambda x: (x["depth"], x["name"]),
+    )
+    affected_files = sorted({n["file_path"] for n in impacted_nodes if n["file_path"]})
+    # Also map file node IDs for highlighting in the UI
+    affected_file_objs = (
+        db.query(File.id)
+        .filter(File.snapshot_id == snapshot.id, File.path.in_(affected_files))
+        .all()
+        if affected_files
+        else []
+    )
+    file_depths = {f"file-{fid}": 1 for (fid,) in affected_file_objs}
+
+    direct_count = sum(1 for n in impacted_nodes if n["depth"] == 1)
+    transitive_count = sum(1 for n in impacted_nodes if n["depth"] > 1)
+    total = len(impacted_nodes)
+
+    return {
+        "target_id": entity_id,
+        "target_name": target_name,
+        "max_depth": max_depth,
+        "risk_level": classify_blast_risk(total),
+        "total_impacted": total,
+        "direct_count": direct_count,
+        "transitive_count": transitive_count,
+        "affected_files_count": len(affected_files),
+        "affected_files": affected_files,
+        "impacted_nodes": impacted_nodes,
+        "depths": {**merged_depths, **file_depths},
     }
