@@ -124,31 +124,6 @@ const TYPE_STYLES: Record<
   },
 };
 
-function drawRoundedPolyline(ctx: CanvasRenderingContext2D, pts: [number, number][], r: number) {
-  if (pts.length < 2) return;
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [px, py] = pts[i - 1];
-    const [cx, cy] = pts[i];
-    const [nx, ny] = pts[i + 1];
-    const v1x = cx - px;
-    const v1y = cy - py;
-    const v2x = nx - cx;
-    const v2y = ny - cy;
-    const len1 = Math.hypot(v1x, v1y);
-    const len2 = Math.hypot(v2x, v2y);
-    if (len1 < 0.5 || len2 < 0.5) {
-      ctx.lineTo(cx, cy);
-      continue;
-    }
-    const rad = Math.min(r, len1 * 0.45, len2 * 0.45);
-    ctx.lineTo(cx - (v1x / len1) * rad, cy - (v1y / len1) * rad);
-    ctx.quadraticCurveTo(cx, cy, cx + (v2x / len2) * rad, cy + (v2y / len2) * rad);
-  }
-  const last = pts[pts.length - 1];
-  ctx.lineTo(last[0], last[1]);
-}
-
 function getEdgeAnchors(
   sNode: CanvasNode,
   tNode: CanvasNode,
@@ -204,78 +179,149 @@ function getCollapsePillRect(
   };
 }
 
-function buildContainmentPoints(
+function evalCubicBezier(
+  p0x: number,
+  p0y: number,
+  p1x: number,
+  p1y: number,
+  p2x: number,
+  p2y: number,
+  p3x: number,
+  p3y: number,
+  t: number
+): [number, number] {
+  const u = 1 - t;
+  const uu = u * u;
+  const tt = t * t;
+  return [
+    uu * u * p0x + 3 * uu * t * p1x + 3 * u * tt * p2x + tt * t * p3x,
+    uu * u * p0y + 3 * uu * t * p1y + 3 * u * tt * p2y + tt * t * p3y,
+  ];
+}
+
+function getEdgeControlCurve(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number
+): [number, number, number, number] {
+  const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
+  return [sx, sy + dy, tx, ty - dy];
+}
+
+function traceContainmentCurve(
+  ctx: CanvasRenderingContext2D,
   sx: number,
   sy: number,
   tx: number,
   ty: number,
   route?: EdgeRouteHint
-): [number, number][] {
+) {
   if (route?.mode === 'spine') {
-    if (typeof route.parentBusY === 'number' && typeof route.spineX === 'number') {
-      return [
-        [sx, sy],
-        [sx, route.parentBusY],
-        [route.spineX, route.parentBusY],
-        [route.spineX, ty],
-        [tx, ty],
-      ];
+    const railX = typeof route.spineX === 'number' ? route.spineX : sx;
+    if (typeof route.parentBusY === 'number') {
+      const entryY = Math.min(ty - 14, Math.max(sy + 20, route.parentBusY + 12));
+      const midY = (sy + entryY) * 0.5;
+      ctx.moveTo(sx, sy);
+      ctx.bezierCurveTo(sx, midY, railX, midY, railX, entryY);
+      const curveR = Math.min(34, Math.max(18, (ty - entryY) * 0.65));
+      const bendY = Math.max(entryY, ty - curveR);
+      if (bendY > entryY + 1) ctx.lineTo(railX, bendY);
+      ctx.bezierCurveTo(railX, ty, railX + (tx - railX) * 0.34, ty, tx, ty);
+      return;
     }
-    return [
-      [sx, sy],
-      [sx, ty],
-      [tx, ty],
-    ];
+    const curveR = Math.min(34, Math.max(18, (ty - sy) * 0.65));
+    const bendY = Math.max(sy, ty - curveR);
+    ctx.moveTo(sx, sy);
+    if (bendY > sy + 1) ctx.lineTo(sx, bendY);
+    ctx.bezierCurveTo(sx, ty, sx + (tx - sx) * 0.34, ty, tx, ty);
+    return;
   }
-  if (Math.abs(sx - tx) < 2 && (!route || route.spineX === undefined)) {
-    return [[sx, sy], [tx, ty]];
-  }
+
+  // Multi-row gutter detour fallback (smooth rounded S-curves instead of rigid 90deg bus lines)
   if (
     route &&
     typeof route.spineX === 'number' &&
     typeof route.parentBusY === 'number' &&
     typeof route.rowBusY === 'number'
   ) {
-    return [
-      [sx, sy],
-      [sx, route.parentBusY],
-      [route.spineX, route.parentBusY],
-      [route.spineX, route.rowBusY],
-      [tx, route.rowBusY],
-      [tx, ty],
-    ];
+    const mid1 = (sy + route.rowBusY) * 0.5;
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(sx, mid1, route.spineX, route.parentBusY, route.spineX, (route.parentBusY + route.rowBusY) * 0.5);
+    ctx.bezierCurveTo(route.spineX, route.rowBusY, tx, route.rowBusY, tx, ty);
+    return;
   }
-  const busY = route && typeof route.rowBusY === 'number' ? route.rowBusY : (sy + ty) / 2;
-  return [
-    [sx, sy],
-    [sx, busY],
-    [tx, busY],
-    [tx, ty],
-  ];
+
+  // Standard parent -> child graceful organic tree S-curve
+  if (Math.abs(sx - tx) < 2) {
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(tx, ty);
+    return;
+  }
+  const [c1x, c1y, c2x, c2y] = getEdgeControlCurve(sx, sy, tx, ty);
+  ctx.moveTo(sx, sy);
+  ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
 }
 
-function samplePolylinePoint(pts: [number, number][], t: number): [number, number] {
-  let total = 0;
-  const segLens: number[] = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segLens.push(len);
-    total += len;
-  }
-  if (total <= 0.001) return pts[0];
-  let target = Math.max(0, Math.min(1, t)) * total;
-  for (let i = 0; i < segLens.length; i++) {
-    const len = segLens[i];
-    if (target <= len || i === segLens.length - 1) {
-      const frac = len > 0 ? target / len : 0;
-      return [
-        pts[i][0] + (pts[i + 1][0] - pts[i][0]) * frac,
-        pts[i][1] + (pts[i + 1][1] - pts[i][1]) * frac,
-      ];
+function sampleContainmentCurvePoint(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  t: number,
+  route?: EdgeRouteHint
+): [number, number] {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (route?.mode === 'spine') {
+    const railX = typeof route.spineX === 'number' ? route.spineX : sx;
+    if (typeof route.parentBusY === 'number') {
+      const entryY = Math.min(ty - 14, Math.max(sy + 20, route.parentBusY + 12));
+      const midY = (sy + entryY) * 0.5;
+      const curveR = Math.min(34, Math.max(18, (ty - entryY) * 0.65));
+      const bendY = Math.max(entryY, ty - curveR);
+      if (clamped < 0.34) {
+        return evalCubicBezier(sx, sy, sx, midY, railX, midY, railX, entryY, clamped / 0.34);
+      }
+      if (clamped < 0.68 && bendY > entryY + 1) {
+        const u = (clamped - 0.34) / 0.34;
+        return [railX, entryY + (bendY - entryY) * u];
+      }
+      const startFrac = bendY > entryY + 1 ? 0.68 : 0.34;
+      const u = (clamped - startFrac) / (1 - startFrac);
+      return evalCubicBezier(railX, bendY, railX, ty, railX + (tx - railX) * 0.34, ty, tx, ty, u);
     }
-    target -= len;
+    const curveR = Math.min(34, Math.max(18, (ty - sy) * 0.65));
+    const bendY = Math.max(sy, ty - curveR);
+    const stemLen = Math.max(0, bendY - sy);
+    const branchLen = Math.hypot(tx - sx, ty - bendY);
+    const split = stemLen + branchLen > 1 ? Math.min(0.75, Math.max(0.25, stemLen / (stemLen + branchLen))) : 0;
+    if (stemLen > 1 && clamped < split) {
+      const u = clamped / split;
+      return [sx, sy + (bendY - sy) * u];
+    }
+    const u = stemLen > 1 ? (clamped - split) / (1 - split) : clamped;
+    return evalCubicBezier(sx, bendY, sx, ty, sx + (tx - sx) * 0.34, ty, tx, ty, u);
   }
-  return pts[pts.length - 1];
+
+  if (
+    route &&
+    typeof route.spineX === 'number' &&
+    typeof route.parentBusY === 'number' &&
+    typeof route.rowBusY === 'number'
+  ) {
+    const mid1 = (sy + route.rowBusY) * 0.5;
+    const midY = (route.parentBusY + route.rowBusY) * 0.5;
+    if (clamped < 0.5) {
+      return evalCubicBezier(sx, sy, sx, mid1, route.spineX, route.parentBusY, route.spineX, midY, clamped * 2);
+    }
+    return evalCubicBezier(route.spineX, midY, route.spineX, route.rowBusY, tx, route.rowBusY, tx, ty, (clamped - 0.5) * 2);
+  }
+
+  if (Math.abs(sx - tx) < 2) {
+    return [sx + (tx - sx) * clamped, sy + (ty - sy) * clamped];
+  }
+  const [c1x, c1y, c2x, c2y] = getEdgeControlCurve(sx, sy, tx, ty);
+  return evalCubicBezier(sx, sy, c1x, c1y, c2x, c2y, tx, ty, clamped);
 }
 
 function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
@@ -812,17 +858,17 @@ export default function ArchitectureCanvas({
       };
 
       const curveControlTarget = (sx: number, sy: number, tx: number, ty: number): [number, number] => {
-        if (zoom < 0.35 || Math.abs(tx - sx) < 4) return [sx, sy];
-        const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
+        if (zoom < 0.14 || Math.abs(tx - sx) < 3) return [sx, sy];
+        const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
         return [tx, ty - dy];
       };
 
       const drawCurvedSegment = (sx: number, sy: number, tx: number, ty: number) => {
         ctx.moveTo(sx, sy);
-        if (zoom < 0.35 || Math.abs(tx - sx) < 4) {
+        if (zoom < 0.14 || Math.abs(tx - sx) < 3) {
           ctx.lineTo(tx, ty);
         } else {
-          const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
+          const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
           ctx.bezierCurveTo(sx, sy + dy, tx, ty - dy, tx, ty);
         }
       };
@@ -832,23 +878,23 @@ export default function ArchitectureCanvas({
         ctx.strokeStyle = b.color;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        const minScreenPx = b.width >= 2.4 ? 2.1 : 1.7;
+        const minScreenPx = b.width >= 2.4 ? 1.9 : 1.5;
         const coreWidth = Math.max(b.width, minScreenPx * invZ);
-        if (b.dashed && zoom >= 0.3) ctx.setLineDash([7, 5]);
+        if (b.dashed && zoom >= 0.24) ctx.setLineDash([7, 5]);
         ctx.beginPath();
         for (const item of b.items) {
           if (b.isContainment) {
-            drawRoundedPolyline(ctx, buildContainmentPoints(item.sx, item.sy, item.tx, item.ty, item.route), 12);
+            traceContainmentCurve(ctx, item.sx, item.sy, item.tx, item.ty, item.route);
           } else {
             drawCurvedSegment(item.sx, item.sy, item.tx, item.ty);
           }
         }
-        // Soft fiber-optic outer glow pass
-        ctx.lineWidth = coreWidth * 2.4;
-        ctx.globalAlpha = b.opacity * 0.18;
+        // Soft outer glow halo
+        ctx.lineWidth = coreWidth * 2.2;
+        ctx.globalAlpha = b.opacity * 0.14;
         ctx.stroke();
 
-        // Crisp luminous core pass
+        // Silky luminous core curve
         ctx.lineWidth = coreWidth;
         ctx.globalAlpha = b.opacity;
         ctx.stroke();
@@ -869,7 +915,6 @@ export default function ArchitectureCanvas({
       for (let edgeIdx = 0; edgeIdx < topEdges.length; edgeIdx++) {
         const { sx, sy, tx, ty, sColor, tColor, edge } = topEdges[edgeIdx];
         const isCont = edge.type === 'containment';
-        const polyPts = isCont ? buildContainmentPoints(sx, sy, tx, ty, edge.route) : null;
 
         ctx.save();
         ctx.lineCap = 'round';
@@ -880,27 +925,27 @@ export default function ArchitectureCanvas({
 
         const traceTopPath = () => {
           ctx.beginPath();
-          if (polyPts) drawRoundedPolyline(ctx, polyPts, 12);
+          if (isCont) traceContainmentCurve(ctx, sx, sy, tx, ty, edge.route);
           else drawCurvedSegment(sx, sy, tx, ty);
         };
 
         // Soft outer glow halo
         ctx.strokeStyle = edgeGrad;
-        ctx.lineWidth = Math.max(edge.strokeWidth * 2.5, 7 * invZ);
-        ctx.globalAlpha = 0.26;
+        ctx.lineWidth = Math.max(edge.strokeWidth * 2.4, 6.5 * invZ);
+        ctx.globalAlpha = 0.24;
         traceTopPath();
         ctx.stroke();
 
         // Bold crisp gradient core line
-        ctx.lineWidth = Math.max(edge.strokeWidth, 3.2 * invZ);
+        ctx.lineWidth = Math.max(edge.strokeWidth, 3 * invZ);
         ctx.globalAlpha = edge.opacity;
         if (edge.dashed) ctx.setLineDash([8, 5]);
         traceTopPath();
         ctx.stroke();
 
         ctx.setLineDash([]);
-        // Clear port dots at source bottom and target top
-        const portR = Math.min(8, Math.max(3.4, 3.6 * invZ));
+        // Clear port dots at source and target anchors
+        const portR = Math.min(7.5, Math.max(3.2, 3.4 * invZ));
         ctx.fillStyle = sColor;
         ctx.beginPath();
         ctx.arc(sx, sy, portR, 0, Math.PI * 2);
@@ -910,21 +955,19 @@ export default function ArchitectureCanvas({
         ctx.arc(tx, ty, portR * 0.9, 0, Math.PI * 2);
         ctx.fill();
 
-        // Animated flow photon pulse along highlighted curves or tree elbows
+        // Animated flow photon pulse along highlighted curves
         if (hasActiveFlowRef.current) {
           const t = ((nowMs * 0.00048) + edgeIdx * 0.19) % 1;
           let px: number;
           let py: number;
-          if (polyPts) {
-            [px, py] = samplePolylinePoint(polyPts, t);
-          } else if (zoom < 0.35 || Math.abs(tx - sx) < 4) {
+          if (isCont) {
+            [px, py] = sampleContainmentCurvePoint(sx, sy, tx, ty, t, edge.route);
+          } else if (zoom < 0.14 || Math.abs(tx - sx) < 3) {
             px = sx + (tx - sx) * t;
             py = sy + (ty - sy) * t;
           } else {
-            const u = 1 - t;
-            const dy = Math.max(24, Math.abs(ty - sy) * 0.45);
-            px = u * u * u * sx + 3 * u * u * t * sx + 3 * u * t * t * tx + t * t * t * tx;
-            py = u * u * u * sy + 3 * u * u * t * (sy + dy) + 3 * u * t * t * (ty - dy) + t * t * t * ty;
+            const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
+            [px, py] = evalCubicBezier(sx, sy, sx, sy + dy, tx, ty - dy, tx, ty, t);
           }
           const pulseR = Math.min(9, Math.max(3.6, 3.8 * invZ));
           ctx.fillStyle = tColor;
@@ -939,7 +982,7 @@ export default function ArchitectureCanvas({
           ctx.fill();
         }
 
-        if (edge.arrow && zoom >= 0.16) {
+        if (edge.arrow && zoom >= 0.14) {
           const [cx, cy] = curveControlTarget(sx, sy, tx, ty);
           const arrowSize = Math.min(24, Math.max(11.5, 11.5 * invZ));
           ctx.globalAlpha = 1;
@@ -955,8 +998,10 @@ export default function ArchitectureCanvas({
             let lx = (sx + tx) / 2;
             let ly = (sy + ty) / 2;
             if (edge.type === 'containment') {
-              const pts = buildContainmentPoints(sx, sy, tx, ty, edge.route);
-              [lx, ly] = samplePolylinePoint(pts, 0.55);
+              [lx, ly] = sampleContainmentCurvePoint(sx, sy, tx, ty, 0.52, edge.route);
+            } else {
+              const dy = Math.max(36, Math.abs(ty - sy) * 0.52);
+              [lx, ly] = evalCubicBezier(sx, sy, sx, sy + dy, tx, ty - dy, tx, ty, 0.5);
             }
             drawEdgeLabelPill(lx, ly, edgeRelationLabel(edge.type), edge.color);
           }
@@ -1480,22 +1525,17 @@ export default function ArchitectureCanvas({
         }
         let minD = Infinity;
         if (e.type === 'containment') {
-          const pts = buildContainmentPoints(x1, y1, x2, y2, e.route);
-          for (let i = 0; i < pts.length - 1; i++) {
-            const d = distToSegment(wx, wy, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+          let prev = sampleContainmentCurvePoint(x1, y1, x2, y2, 0, e.route);
+          for (let step = 1; step <= 10; step++) {
+            const cur = sampleContainmentCurvePoint(x1, y1, x2, y2, step / 10, e.route);
+            const d = distToSegment(wx, wy, prev[0], prev[1], cur[0], cur[1]);
             if (d < minD) minD = d;
+            prev = cur;
           }
         } else {
-          const dy = Math.max(24, Math.abs(y2 - y1) * 0.45);
-          const cx1 = x1;
-          const cy1 = y1 + dy;
-          const cx2 = x2;
-          const cy2 = y2 - dy;
-          for (let step = 0; step <= 6; step++) {
-            const t = step / 6;
-            const u = 1 - t;
-            const px = u * u * u * x1 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x2;
-            const py = u * u * u * y1 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y2;
+          const dy = Math.max(36, Math.abs(y2 - y1) * 0.52);
+          for (let step = 0; step <= 8; step++) {
+            const [px, py] = evalCubicBezier(x1, y1, x1, y1 + dy, x2, y2 - dy, x2, y2, step / 8);
             const d = Math.hypot(wx - px, wy - py);
             if (d < minD) minD = d;
           }

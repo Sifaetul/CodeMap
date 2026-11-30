@@ -14,15 +14,15 @@ const NODE_W = 220;
 const NODE_H = 64;
 const ROOT_W = 340;
 const ROOT_H = 92;
-const GAP_X = 36;
-const GAP_Y = 72;
-const ROOT_GAP_Y = 112;
-const LEAF_TOP_GAP = 24;
-const LEAF_MULTI_GAP = 54;
-const STACK_INDENT = 32;
-const STACK_GAP_Y = 14;
+const GAP_X = 64;
+const GAP_Y = 104;
+const ROOT_GAP_Y = 152;
+const LEAF_TOP_GAP = 42;
+const LEAF_MULTI_GAP = 84;
+const STACK_INDENT = 54;
+const STACK_GAP_Y = 22;
 const MAX_LEAF_COL_ITEMS = 12;
-const SPINE_GUTTER = 28;
+const SPINE_GUTTER = 36;
 
 type Box = {
   id: string;
@@ -108,7 +108,7 @@ const buildLeafColumnsBox = (
     cols.push(leafIds.slice(i, i + perCol));
   }
   const colW = STACK_INDENT + NODE_W;
-  const colGap = 24;
+  const colGap = 48;
   const w = cols.length * colW + Math.max(0, cols.length - 1) * colGap;
   const maxItems = cols.reduce((m, c) => Math.max(m, c.length), 0);
   const h = maxItems * NODE_H + Math.max(0, maxItems - 1) * STACK_GAP_Y;
@@ -224,10 +224,10 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
                 id,
                 label: fullPath || node?.data?.name || 'folder',
                 depth,
-                x: x - 12,
-                y: y - 10,
-                w: w + 24,
-                h: totalH + 22,
+                x: x - 18,
+                y: y - 16,
+                w: w + 36,
+                h: totalH + 32,
                 color: depth === 1 ? '#a5b4fc' : '#5eead4',
               });
             }
@@ -248,7 +248,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
 
     const totalCount = 1 + branchBoxes.reduce((acc, cb) => acc + cb.count, 0);
     const gapY = isRoot ? ROOT_GAP_Y : GAP_Y;
-    const maxRowW = isRoot ? 2400 : 1380;
+    const maxRowW = isRoot ? 3400 : 2200;
     const block = packBranchRow(branchBoxes, id, gapY, maxRowW, edgeRoutes);
     visiting.delete(id);
     const w = Math.max(selfW, block.w);
@@ -272,10 +272,10 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
               id,
               label: fullPath || node?.data?.name || 'folder',
               depth,
-              x: x - 14,
-              y: y - 12,
-              w: w + 28,
-              h: totalH + 26,
+              x: x - 20,
+              y: y - 16,
+              w: w + 40,
+              h: totalH + 34,
               color: depth === 1 ? '#a5b4fc' : '#5eead4',
             });
           }
@@ -289,7 +289,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
     .map((n) => boxFor(n.id))
     .sort((a, b) => (a.id === 'project-root' ? -1 : b.id === 'project-root' ? 1 : b.count - a.count));
   const positions: Record<string, { x: number; y: number }> = {};
-  packBranchRow(roots, undefined, GAP_Y, 2600).place(0, 0, positions);
+  packBranchRow(roots, undefined, GAP_Y, 3600).place(0, 0, positions);
 
   folderRegions.sort((a, b) => a.depth - b.depth);
 
@@ -657,7 +657,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       const isStructure = g.type === 'containment';
       const color = g.isImpact ? '#fb7185' : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
       const highlighted = g.isImpact || g.touchesSelected;
-      const base = isStructure ? 2.1 : Math.min(3.8, 2.5 + Math.log2(Math.max(1, g.weight)) * 0.4);
+      const base = isStructure ? 1.85 : Math.min(3.8, 2.4 + Math.log2(Math.max(1, g.weight)) * 0.4);
       result.push({
         id: g.id,
         source: g.source,
@@ -665,7 +665,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         type: g.type,
         color,
         strokeWidth: highlighted ? base + 1.5 : base,
-        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.3 : isStructure ? 0.78 : 0.92,
+        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.28 : isStructure ? 0.68 : 0.9,
         dashed: g.type === 'dependency',
         highlighted,
         arrow: !isStructure,
