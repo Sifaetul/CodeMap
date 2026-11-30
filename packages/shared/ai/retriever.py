@@ -6,6 +6,7 @@ from packages.shared.models import (
     CodeEntity, File, CallRelationship, Dependency, AnalysisFinding, RepositorySnapshot
 )
 from packages.shared.utils.workspace import get_workspace_dir, read_snapshot_file
+from packages.shared.ai.search import hybrid_code_search
 
 def retrieve_architecture_context(
     db: Session,
@@ -101,21 +102,49 @@ def retrieve_architecture_context(
             except Exception:
                 pass
 
-    # 3. Retrieve relevant entities based on search tokens
-    tokens = [t.lower() for t in query.replace("?", " ").replace(",", " ").split() if len(t) > 2]
+    # 3. Retrieve relevant entities using TF-IDF hybrid search over names, paths, and code snippets
     all_entities = db.query(CodeEntity).filter(CodeEntity.snapshot_id == snapshot_id).all()
-    
-    scored_entities = []
+    all_files = {
+        f.id: f
+        for f in db.query(File).filter(File.snapshot_id == snapshot_id).all()
+    }
+    ws_dir = get_workspace_dir(str(snapshot_id))
+
+    search_docs = []
     for e in all_entities:
-        e_name_lower = e.name.lower()
-        score = sum(2 if token in e_name_lower else (1 if token in e.type.lower() else 0) for token in tokens)
-        if score > 0:
-            scored_entities.append((score, e))
-            
-    scored_entities.sort(key=lambda x: x[0], reverse=True)
+        f_obj = all_files.get(e.file_id)
+        snippet = ""
+        if f_obj:
+            text = f_obj.content
+            if text is None:
+                try:
+                    text = read_snapshot_file(f_obj, ws_dir)
+                except Exception:
+                    text = None
+            if text and e.start_line and e.end_line:
+                snippet = "\n".join(text.splitlines()[e.start_line - 1 : min(e.end_line, e.start_line + 25)])
+            elif text:
+                snippet = text[:800]
+        search_docs.append({
+            "id": str(e.id),
+            "name": e.name,
+            "type": e.type,
+            "path": f_obj.path if f_obj else "",
+            "start_line": e.start_line,
+            "snippet": snippet,
+        })
+
+    ranked = hybrid_code_search(query, search_docs, top_k=6)
     context["related_entities"] = [
-        {"id": str(e.id), "name": e.name, "type": e.type}
-        for _, e in scored_entities[:6]
+        {
+            "id": r["document"]["id"],
+            "name": r["document"]["name"],
+            "type": r["document"]["type"],
+            "file_path": r["document"]["path"],
+            "snippet": r["document"]["snippet"][:400],
+            "score": r["score"],
+        }
+        for r in ranked
     ]
 
     # 4. Relevant architectural findings
@@ -155,7 +184,10 @@ def build_rag_prompt(query: str, context: Dict[str, Any]) -> str:
     if context.get("related_entities"):
         prompt_parts.append("\n=== Relevant Components Identified ===")
         for re in context["related_entities"]:
-            prompt_parts.append(f"- {re['type']}: {re['name']}")
+            loc = f" ({re['file_path']})" if re.get("file_path") else ""
+            prompt_parts.append(f"- {re['type']}: {re['name']}{loc}")
+            if re.get("snippet"):
+                prompt_parts.append(f"  ```\n  {re['snippet']}\n  ```")
 
     # Architectural findings
     if context.get("findings"):
