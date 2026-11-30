@@ -1324,6 +1324,10 @@ export default function ArchitectureCanvas({
           if (e.source !== hovId) hoverNeighborIds.add(e.source);
           if (e.target !== hovId) hoverNeighborIds.add(e.target);
         }
+        if (hovEdgeId !== null && e.id === hovEdgeId) {
+          hoverNeighborIds.add(e.source);
+          hoverNeighborIds.add(e.target);
+        }
         const isExpandEdge =
           showExpandGlow &&
           e.type === 'containment' &&
@@ -2126,9 +2130,9 @@ export default function ArchitectureCanvas({
       const cam = camRef.current;
       const wx = (sx - cam.x) / cam.zoom;
       const wy = (sy - cam.y) / cam.zoom;
-      const thresh = Math.max(9, 10 / cam.zoom);
+      const thresh = Math.max(11, 14 / cam.zoom);
       const map = nodeMapRef.current;
-      let best: { edge: CanvasEdge; srcName: string; tgtName: string; dist: number } | null = null;
+      let best: { edge: CanvasEdge; srcName: string; tgtName: string; score: number } | null = null;
 
       for (const e of edgesRef.current) {
         const sNode = map.get(e.source);
@@ -2146,22 +2150,30 @@ export default function ArchitectureCanvas({
         let minD = Infinity;
         if (e.type === 'containment') {
           let prev = sampleContainmentCurvePoint(x1, y1, x2, y2, 0, e.route);
-          for (let step = 1; step <= 10; step++) {
-            const cur = sampleContainmentCurvePoint(x1, y1, x2, y2, step / 10, e.route);
+          for (let step = 1; step <= 12; step++) {
+            const cur = sampleContainmentCurvePoint(x1, y1, x2, y2, step / 12, e.route);
             const d = distToSegment(wx, wy, prev[0], prev[1], cur[0], cur[1]);
             if (d < minD) minD = d;
             prev = cur;
           }
+        } else if (cam.zoom < 0.14 || Math.hypot(x2 - x1, y2 - y1) < 4) {
+          minD = distToSegment(wx, wy, x1, y1, x2, y2);
         } else {
           const [c1x, c1y, c2x, c2y] = getOverlayBezierPoints(x1, y1, x2, y2);
-          for (let step = 0; step <= 10; step++) {
-            const [px, py] = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, step / 10);
-            const d = Math.hypot(wx - px, wy - py);
+          let prevX = x1;
+          let prevY = y1;
+          for (let step = 1; step <= 16; step++) {
+            const [px, py] = evalCubicBezier(x1, y1, c1x, c1y, c2x, c2y, x2, y2, step / 16);
+            const d = distToSegment(wx, wy, prevX, prevY, px, py);
             if (d < minD) minD = d;
+            prevX = px;
+            prevY = py;
           }
         }
-        if (minD <= thresh && (!best || minD < best.dist)) {
-          best = { edge: e, srcName: sNode.data.name, tgtName: tNode.data.name, dist: minD };
+        // Favor Call / Import overlay arcs cleanly when overlapping nearby containment tree lines
+        const score = e.type === 'containment' ? minD : minD - thresh * 0.25;
+        if (minD <= thresh && (!best || score < best.score)) {
+          best = { edge: e, srcName: sNode.data.name, tgtName: tNode.data.name, score };
         }
       }
       return best ? { edge: best.edge, srcName: best.srcName, tgtName: best.tgtName } : null;
@@ -2245,7 +2257,7 @@ export default function ArchitectureCanvas({
       if (hoveredIdRef.current !== nextNodeId || hoveredEdgeIdRef.current !== nextEdgeId) {
         hoveredIdRef.current = nextNodeId;
         hoveredEdgeIdRef.current = nextEdgeId;
-        setCursorStyle(hit ? 'pointer' : 'grab');
+        setCursorStyle(hit || hitEdge ? 'pointer' : 'grab');
         if (hit && camRef.current.zoom < 0.65) {
           const cardScreenX = hit.position.x * camRef.current.zoom + camRef.current.x;
           const cardScreenY = hit.position.y * camRef.current.zoom + camRef.current.y;
