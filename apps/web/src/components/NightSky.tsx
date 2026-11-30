@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 
 type Star = {
   x: number; y: number; r: number; base: number; speed: number; phase: number; tint: string;
@@ -19,6 +20,10 @@ const WALK_SPEED = 7; // px/s drift of the nearest star layer
  */
 export default function NightSky() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pathname = usePathname() || '/';
+  // On the full-screen architecture canvas, keep the star backdrop static so 30fps
+  // canvas repaints never compete with GPU compositing during pan & zoom.
+  const isStaticCanvasPage = /^\/projects\/[^/]+\/architecture$/.test(pathname);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -26,7 +31,9 @@ export default function NightSky() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion =
+      isStaticCanvasPage ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let width = 0;
     let height = 0;
     let stars: Star[] = [];
@@ -196,7 +203,7 @@ export default function NightSky() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pointermove', onPointer);
     };
-  }, []);
+  }, [isStaticCanvasPage]);
 
   return (
     <div className="night-sky" aria-hidden="true">

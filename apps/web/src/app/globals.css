@@ -356,10 +356,28 @@ html {
   box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.7) !important;
 }
 .react-flow__controls-button {
-  background: rgba(13, 20, 48, 0.85) !important;
+  background: rgba(13, 20, 48, 0.94) !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-  backdrop-filter: blur(8px);
 }
 .react-flow__controls-button svg { fill: #a8adff !important; }
 .react-flow__controls-button:hover { background: rgba(109, 114, 246, 0.25) !important; }
-.react-flow__minimap { background: rgba(13, 20, 48, 0.8) !important; border-radius: 10px; }
+.react-flow__minimap { background: rgba(13, 20, 48, 0.88) !important; border-radius: 10px; }
+
+/* GPU layer compositing and zoom-LOD hints for silky 60fps pan & zoom */
+.react-flow__viewport {
+  will-change: transform;
+}
+.react-flow__node {
+  contain: layout style;
+}
+[data-interacting="true"] .react-flow__node,
+[data-interacting="true"] .react-flow__node * {
+  box-shadow: none !important;
+  transition: none !important;
+}
+[data-zoom-lod="low"] .custom-node-detail {
+  display: none;
+}
+[data-zoom-lod="low"] .react-flow__edge {
+  pointer-events: none;
+}

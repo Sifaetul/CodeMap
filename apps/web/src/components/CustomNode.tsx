@@ -52,20 +52,20 @@ const CustomNode = ({ data, selected }: any) => {
     <div
       className={`relative px-4 py-3 rounded-xl bg-[#0d1430] border border-white/10 ${ringClass} ${
         isDimmed ? 'opacity-30' : 'opacity-100'
-      } transition-opacity w-[220px] h-[64px]`}
+      } w-[220px] h-[64px]`}
     >
       <Handle
         type="target"
         position={Position.Top}
-        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
+        className="custom-node-detail w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
       />
 
       <div className="flex items-center gap-3">
-        <div className={`p-2 rounded-lg bg-gradient-to-br ${gradient} text-white shadow-lg`}>
+        <div className={`p-2 rounded-lg bg-gradient-to-br ${gradient} text-white border border-white/15`}>
           <Icon size={16} />
         </div>
         <div className="flex flex-col">
-          <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
+          <span className="custom-node-detail text-[10px] uppercase font-bold tracking-wider text-slate-400">
             {data.type}
           </span>
           <span className="text-sm font-semibold text-slate-100 truncate w-[140px]" title={data.name}>
@@ -74,7 +74,7 @@ const CustomNode = ({ data, selected }: any) => {
         </div>
       </div>
 
-      <div className="absolute top-2 right-2 flex items-center space-x-1">
+      <div className="custom-node-detail absolute top-2 right-2 flex items-center space-x-1">
         {impactDepth !== null ? (
           <span
             className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
@@ -98,10 +98,19 @@ const CustomNode = ({ data, selected }: any) => {
       <Handle
         type="source"
         position={Position.Bottom}
-        className="w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
+        className="custom-node-detail w-3 h-3 bg-gray-800 border-2 border-gray-400 rounded-full"
       />
     </div>
   );
 };
 
-export default memo(CustomNode);
+export default memo(CustomNode, (prev, next) => (
+  prev.selected === next.selected &&
+  prev.data?.name === next.data?.name &&
+  prev.data?.type === next.data?.type &&
+  prev.data?.dimmed === next.data?.dimmed &&
+  prev.data?.showHealth === next.data?.showHealth &&
+  prev.data?.impactDepth === next.data?.impactDepth &&
+  prev.data?.instability === next.data?.instability &&
+  prev.data?.pagerank === next.data?.pagerank
+));

@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import ReactFlow, { Background, Controls, MiniMap, useNodesState, MarkerType, ReactFlowInstance } from 'reactflow';
+import ReactFlow, { Background, Controls, MiniMap, useNodesState, MarkerType, ReactFlowInstance, Viewport } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Cpu, Network, MessageSquare, Send, Sparkles, X, Flame, Gauge, Download } from 'lucide-react';
@@ -100,6 +100,7 @@ const EDGE_COLORS: Record<string, string> = { call: '#7cc4f5', dependency: '#f3d
 const MINIMAP_COLORS: Record<string, string> = {
   folder: '#f3dfa2', file: '#5fd4c4', module: '#8187ff', class: '#7cc4f5',
 };
+const getMinimapNodeColor = (n: any) => MINIMAP_COLORS[n.data?.type] || '#b49cf5';
 
 export default function ArchitecturePage({ params }: { params: { id: string } }) {
   const router = useRouter();
@@ -117,6 +118,46 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [impactReport, setImpactReport] = useState<any>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | 'file' | 'class' | 'function'>('all');
+  const canvasWrapperRef = useRef<HTMLDivElement>(null);
+  const interactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastZoomLodRef = useRef<'high' | 'low'>('high');
+
+  const syncZoomLod = useCallback((zoom: number) => {
+    const nextLod: 'high' | 'low' = zoom < 0.42 ? 'low' : 'high';
+    if (nextLod !== lastZoomLodRef.current) {
+      lastZoomLodRef.current = nextLod;
+      if (canvasWrapperRef.current) {
+        canvasWrapperRef.current.dataset.zoomLod = nextLod;
+      }
+    }
+  }, []);
+
+  const handleMoveStart = useCallback(() => {
+    if (interactTimerRef.current) {
+      clearTimeout(interactTimerRef.current);
+      interactTimerRef.current = null;
+    }
+    if (canvasWrapperRef.current) {
+      canvasWrapperRef.current.dataset.interacting = 'true';
+    }
+  }, []);
+
+  const handleMove = useCallback((_evt: MouseEvent | TouchEvent, vp: Viewport) => {
+    syncZoomLod(vp.zoom);
+  }, [syncZoomLod]);
+
+  const handleMoveEnd = useCallback((_evt: MouseEvent | TouchEvent, vp: Viewport) => {
+    syncZoomLod(vp.zoom);
+    interactTimerRef.current = setTimeout(() => {
+      if (canvasWrapperRef.current) {
+        canvasWrapperRef.current.dataset.interacting = 'false';
+      }
+    }, 100);
+  }, [syncZoomLod]);
+
+  useEffect(() => () => {
+    if (interactTimerRef.current) clearTimeout(interactTimerRef.current);
+  }, []);
   
 
 
@@ -190,42 +231,47 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   // shown for the selected node, which keeps large graphs readable and fast to pan/zoom.
   const edges = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
-    return allEdges
-      .filter((e: any) => {
-        const touchesSelected = selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId);
-        const touchesImpact = Boolean(
-          depths &&
-            ((e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
-              (e.target === impactReport?.target_id || typeof depths[e.target] === 'number'))
-        );
-        return touchesSelected || touchesImpact || (showLayers as any)[e.type];
-      })
-      .map((e: any) => {
-        const isImpactEdge = Boolean(
-          depths &&
-            (e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
-            (e.target === impactReport?.target_id || typeof depths[e.target] === 'number') &&
-            e.type !== 'containment'
-        );
-        const color = isImpactEdge ? '#fb7185' : EDGE_COLORS[e.type] || EDGE_COLORS.containment;
-        const highlighted = isImpactEdge || (!!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId));
-        const isStructure = e.type === 'containment';
-        const base = isStructure ? 1 : 1.75;
-        return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          type: e.type === 'containment' ? 'smoothstep' : 'default',
-          markerEnd: e.type === 'containment' ? undefined : { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
-          style: {
-            stroke: color,
-            strokeWidth: highlighted ? base + 1.5 : base,
-            strokeDasharray: e.type === 'dependency' ? '5,4' : undefined,
-            opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.15 : isStructure ? 0.35 : 0.8,
-          },
-          zIndex: highlighted ? 10 : 0,
-        };
-      });
+    const visible = allEdges.filter((e: any) => {
+      const touchesSelected = selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId);
+      const touchesImpact = Boolean(
+        depths &&
+          ((e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
+            (e.target === impactReport?.target_id || typeof depths[e.target] === 'number'))
+      );
+      return touchesSelected || touchesImpact || (showLayers as any)[e.type];
+    });
+    const useSimpleStructureEdges = visible.length > 220;
+    const hideArrowMarkers = visible.length > 200;
+
+    return visible.map((e: any) => {
+      const isImpactEdge = Boolean(
+        depths &&
+          (e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
+          (e.target === impactReport?.target_id || typeof depths[e.target] === 'number') &&
+          e.type !== 'containment'
+      );
+      const color = isImpactEdge ? '#fb7185' : EDGE_COLORS[e.type] || EDGE_COLORS.containment;
+      const highlighted = isImpactEdge || (!!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId));
+      const isStructure = e.type === 'containment';
+      const base = isStructure ? 1 : 1.75;
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        type: isStructure ? (useSimpleStructureEdges ? 'straight' : 'smoothstep') : 'default',
+        markerEnd:
+          isStructure || (hideArrowMarkers && !highlighted)
+            ? undefined
+            : { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
+        style: {
+          stroke: color,
+          strokeWidth: highlighted ? base + 1.5 : base,
+          strokeDasharray: e.type === 'dependency' ? '5,4' : undefined,
+          opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.15 : isStructure ? 0.35 : 0.8,
+        },
+        zIndex: highlighted ? 10 : 0,
+      };
+    });
   }, [allEdges, showLayers, selectedNodeId, impactReport]);
 
   const onNodeClick = useCallback(async (event: any, node: any) => {
@@ -328,7 +374,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   return (
     <div className="h-screen bg-transparent flex flex-col font-sans text-gray-200 overflow-hidden relative">
             
-      <header className="px-5 py-3 border-b border-white/10 bg-slate-950/55 backdrop-blur-xl z-10 flex justify-between items-center relative">
+      <header className="px-5 py-3 border-b border-white/10 bg-slate-950/95 z-10 flex justify-between items-center relative">
         <div className="flex items-center gap-4">
           <div className="w-9 h-9 bg-indigo-600 rounded-lg flex items-center justify-center">
             <Network size={18} className="text-white" />
@@ -367,7 +413,12 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       </header>
 
       <div className="flex-1 flex overflow-hidden relative z-10">
-        <div className={`flex-1 relative transition-all duration-500 ease-out ${selectedNodeId ? 'w-2/3 pr-[33%]' : 'w-full'}`}>
+        <div
+          ref={canvasWrapperRef}
+          data-zoom-lod="high"
+          data-interacting="false"
+          className="flex-1 relative"
+        >
           <ReactFlow
             proOptions={{ hideAttribution: true }}
             nodes={renderedNodes}
@@ -375,25 +426,31 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
             onNodeClick={onNodeClick}
-            onInit={setRf}
+            onInit={(instance) => {
+              setRf(instance);
+              syncZoomLod(instance.getZoom());
+            }}
+            onMoveStart={handleMoveStart}
+            onMove={handleMove}
+            onMoveEnd={handleMoveEnd}
             onPaneClick={() => { setSelectedNodeId(null); setImpactReport(null); }}
             fitView
             fitViewOptions={{ padding: 0.05 }}
             minZoom={0.02}
             maxZoom={2}
-            onlyRenderVisibleElements
+            onlyRenderVisibleElements={nodes.length > 350}
             nodesConnectable={false}
             className="bg-transparent"
           >
-            <Background color="#1f2937" gap={20} size={1.5} />
+            <Background color="#1f2937" gap={28} size={1.2} />
             <Controls position="top-left" className="bg-gray-900 border-gray-700 fill-gray-300 shadow-xl" />
             <MiniMap
               position="bottom-left"
               pannable
               zoomable
-              nodeColor={(n: any) => MINIMAP_COLORS[n.data?.type] || '#b49cf5'}
-              nodeStrokeColor={(n: any) => MINIMAP_COLORS[n.data?.type] || '#b49cf5'}
-              nodeStrokeWidth={60}
+              nodeColor={getMinimapNodeColor}
+              nodeStrokeColor={getMinimapNodeColor}
+              nodeStrokeWidth={2}
               maskColor="rgba(2, 6, 23, 0.6)"
               style={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: '8px' }}
             />
@@ -453,7 +510,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: '100%', opacity: 0 }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="absolute right-0 top-0 w-1/3 h-full bg-gray-950/80 backdrop-blur-2xl border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
+              className="absolute right-0 top-0 w-1/3 h-full bg-gray-950/95 border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
             >
               <div className="p-5 border-b border-gray-800/60 flex justify-between items-start">
                 <div>
