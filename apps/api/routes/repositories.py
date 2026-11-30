@@ -1,15 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from sqlalchemy.orm import Session
 from uuid import UUID
-import shutil
 import os
 
 from packages.shared.models import Project, User, Repository, RepositorySnapshot, AnalysisJob
 from apps.api.schemas.repository import GithubImportRequest, RepositoryResponse
 from apps.api.core.deps import get_db, get_current_user
-from packages.shared.utils.workspace import get_workspace_dir
+from packages.shared.utils.workspace import cleanup_workspace, get_workspace_dir
 from packages.shared.utils.git import clone_repository, GitError, validate_github_url
-from packages.shared.utils.zip import extract_zip, ZipExtractionError
+from packages.shared.utils.zip import MAX_ZIP_SIZE, ZipExtractionError, extract_zip
 
 router = APIRouter()
 
@@ -56,13 +55,14 @@ def _enqueue_github_snapshot(db: Session, repo: Repository):
     db.commit()
     db.refresh(job)
 
-    workspace_dir = get_workspace_dir(str(snapshot.id))
+    workspace_dir = get_workspace_dir(str(snapshot.id), create=True)
     try:
         clone_repository(repo.url, workspace_dir)
     except GitError as e:
         db.delete(job)
         db.delete(snapshot)
         db.commit()
+        cleanup_workspace(str(snapshot.id))
         raise HTTPException(status_code=400, detail=str(e))
 
     job.current_stage = "QUEUED"
@@ -156,7 +156,7 @@ def upload_zip_repository(
 ):
     project = verify_project_access(project_id, db, current_user)
     
-    if not file.filename.endswith('.zip'):
+    if not file.filename or not file.filename.lower().endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only ZIP files are supported")
 
     repo = Repository(project_id=project.id, url=file.filename, source_type="zip")
@@ -174,18 +174,27 @@ def upload_zip_repository(
     db.commit()
     db.refresh(job)
 
-    workspace_dir = get_workspace_dir(str(snapshot.id))
+    workspace_dir = get_workspace_dir(str(snapshot.id), create=True)
     temp_zip_path = os.path.join(workspace_dir, "upload.zip")
-    
+
     try:
+        uploaded_bytes = 0
         with open(temp_zip_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            while True:
+                chunk = file.file.read(64 * 1024)
+                if not chunk:
+                    break
+                uploaded_bytes += len(chunk)
+                if uploaded_bytes > MAX_ZIP_SIZE:
+                    raise ZipExtractionError("ZIP file exceeds maximum allowed size.")
+                buffer.write(chunk)
         extract_zip(temp_zip_path, workspace_dir)
         os.remove(temp_zip_path)
     except Exception as e:
         db.delete(job)
         db.delete(snapshot)
         db.commit()
+        cleanup_workspace(str(snapshot.id))
         raise HTTPException(status_code=400, detail=f"Failed to process ZIP: {str(e)}")
 
     job.current_stage = "QUEUED"

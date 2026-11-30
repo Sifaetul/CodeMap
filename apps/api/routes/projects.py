@@ -9,6 +9,7 @@ from uuid import UUID
 
 from packages.shared.models import Project, User, Repository, RepositorySnapshot, AnalysisJob
 from packages.shared.models.code_entity import File
+from packages.shared.utils.workspace import cleanup_workspace
 from apps.api.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
 from apps.api.core.deps import get_db, get_current_user
 
@@ -81,8 +82,15 @@ def delete_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
+    snapshot_ids = [
+        str(snap.id)
+        for repo in project.repositories
+        for snap in repo.snapshots
+    ]
     db.delete(project)
     db.commit()
+    for snap_id in snapshot_ids:
+        cleanup_workspace(snap_id)
     return None
 
 

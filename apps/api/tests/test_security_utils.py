@@ -86,3 +86,30 @@ def test_extract_zip_extracts_valid_archive(tmp_path):
 
     extract_zip(str(zip_path), str(target))
     assert (target / "src" / "app.py").read_text(encoding="utf-8") == "print('ok')\n"
+
+
+def test_workspace_dir_create_flag_and_cleanup(tmp_path, monkeypatch):
+    from packages.shared.utils import workspace as ws_mod
+
+    root = tmp_path / "workspaces"
+    monkeypatch.setattr(ws_mod, "WORKSPACES_ROOT", str(root))
+
+    # Default create=False must NOT create directories on read-only paths
+    read_path = ws_mod.get_workspace_dir("snap-read")
+    assert not os.path.exists(read_path)
+
+    # create=True creates the directory, and cleanup_workspace deletes only that snapshot
+    ws_mod.get_workspace_dir("snap-a", create=True)
+    ws_b = ws_mod.get_workspace_dir("snap-b", create=True)
+    assert os.path.isdir(ws_b)
+
+    ws_mod.cleanup_workspace("snap-b")
+    assert not os.path.exists(ws_b)
+    assert os.path.isdir(root)
+    assert os.path.isdir(os.path.join(str(root), "snap-a"))
+
+    # Empty or '.' snapshot_id must never delete WORKSPACES_ROOT itself
+    ws_mod.cleanup_workspace("")
+    ws_mod.cleanup_workspace(".")
+    assert os.path.isdir(root)
+

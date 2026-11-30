@@ -16,9 +16,11 @@ def is_within_directory(target_path: str, base_dir: str) -> bool:
     except (ValueError, OSError):
         return False
 
-def get_workspace_dir(snapshot_id: str) -> str:
+def get_workspace_dir(snapshot_id: str, create: bool = False) -> str:
+    """Return the workspace path for snapshot_id; create the directory only when create=True."""
     path = os.path.join(WORKSPACES_ROOT, str(snapshot_id))
-    os.makedirs(path, exist_ok=True)
+    if create:
+        os.makedirs(path, exist_ok=True)
     return path
 
 def cleanup_workspace(snapshot_id: str):

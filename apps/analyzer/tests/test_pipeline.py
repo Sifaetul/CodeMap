@@ -162,3 +162,37 @@ def test_pipeline_resolves_relative_and_alias_ts_imports():
         # Both ../lib/trie and @/components/Search must resolve into module Dependency edges
         assert len(deps) >= 2
         db.close()
+
+
+def test_pipeline_skips_db_content_above_max_stored_bytes():
+    from apps.analyzer.pipeline import MAX_STORED_FILE_BYTES
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        big_py = os.path.join(temp_dir, "generated_big.py")
+        padding = "# " + ("x" * (MAX_STORED_FILE_BYTES + 2048))
+        with open(big_py, "w", encoding="utf-8") as f:
+            f.write(f"def keep_working():\n    return 1\n{padding}\n")
+
+        with open(os.path.join(temp_dir, "small.py"), "w", encoding="utf-8") as f:
+            f.write("def tiny():\n    return 2\n")
+
+        db = TestingSessionLocal()
+        snapshot_id = str(uuid.uuid4())
+        job = AnalysisJob(id=uuid.uuid4(), snapshot_id=uuid.UUID(snapshot_id), status="PENDING")
+        db.add(job)
+        db.commit()
+
+        run_analysis_pipeline(db, snapshot_id, temp_dir, job)
+        assert job.status == "COMPLETED"
+
+        big_rec = db.query(File).filter(
+            File.snapshot_id == uuid.UUID(snapshot_id),
+            File.path == "generated_big.py",
+        ).first()
+        small_rec = db.query(File).filter(
+            File.snapshot_id == uuid.UUID(snapshot_id),
+            File.path == "small.py",
+        ).first()
+        assert big_rec is not None and big_rec.content is None
+        assert small_rec is not None and small_rec.content is not None
+        db.close()

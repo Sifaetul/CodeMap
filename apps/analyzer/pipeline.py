@@ -175,7 +175,10 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
         try:
             with open(abs_path, 'r', encoding='utf-8') as f_in:
                 content = f_in.read()
-            file_record.content = content
+            if len(content.encode("utf-8")) <= MAX_STORED_FILE_BYTES:
+                file_record.content = content
+            else:
+                file_record.content = None
                 
             result = parser.parse(content, rel_path)
             

@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from packages.shared.database import SessionLocal
 from packages.shared.models import AnalysisJob
+from packages.shared.utils.workspace import WORKSPACES_ROOT, cleanup_workspace, is_within_directory
 from apps.analyzer.pipeline import run_analysis_pipeline
 
 
@@ -36,3 +37,5 @@ def run_analysis_job(job_id: str, snapshot_id: str, workspace_dir: str):
             db.commit()
     finally:
         db.close()
+        if workspace_dir and is_within_directory(workspace_dir, WORKSPACES_ROOT):
+            cleanup_workspace(snapshot_id)
