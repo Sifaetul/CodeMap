@@ -135,3 +135,30 @@ export default function Dashboard() {
         assert len(findings) >= 1
 
         db.close()
+
+
+def test_pipeline_resolves_relative_and_alias_ts_imports():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.makedirs(os.path.join(temp_dir, "src", "components"), exist_ok=True)
+        os.makedirs(os.path.join(temp_dir, "src", "lib"), exist_ok=True)
+
+        with open(os.path.join(temp_dir, "src", "lib", "trie.ts"), "w") as f:
+            f.write("export function searchTrie() { return []; }\n")
+
+        with open(os.path.join(temp_dir, "src", "components", "Search.tsx"), "w") as f:
+            f.write("import { searchTrie } from '../lib/trie';\nexport function Search() { return searchTrie(); }\n")
+
+        with open(os.path.join(temp_dir, "src", "page.tsx"), "w") as f:
+            f.write("import { Search } from '@/components/Search';\nexport default function Page() { return Search(); }\n")
+
+        db = TestingSessionLocal()
+        snapshot_id = str(uuid.uuid4())
+        job = AnalysisJob(id=uuid.uuid4(), snapshot_id=uuid.UUID(snapshot_id), status="PENDING")
+        db.add(job)
+        db.commit()
+
+        run_analysis_pipeline(db, snapshot_id, temp_dir, job)
+        deps = db.query(Dependency).filter(Dependency.snapshot_id == uuid.UUID(snapshot_id)).all()
+        # Both ../lib/trie and @/components/Search must resolve into module Dependency edges
+        assert len(deps) >= 2
+        db.close()

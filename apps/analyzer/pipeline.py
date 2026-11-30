@@ -38,6 +38,58 @@ def _attach_text_content(file_record: File, abs_path: str):
         pass
 
 
+def _resolve_import_target(src_rel_path: str, imp: dict, module_records: dict):
+    """Resolve Python dotted imports as well as JS/TS relative (./, ../) and alias (@/) imports."""
+    module_spec = (imp.get("module") or "").strip()
+    imp_name = (imp.get("name") or "").strip()
+
+    # 1. JS/TS relative imports (./foo, ../bar/baz)
+    if module_spec.startswith(("./", "../")):
+        base_dir = os.path.dirname(src_rel_path)
+        joined = os.path.normpath(os.path.join(base_dir, module_spec)).replace("\\", "/")
+        candidates = [
+            joined,
+            f"{joined}.ts", f"{joined}.tsx", f"{joined}.js", f"{joined}.jsx", f"{joined}.mjs",
+            f"{joined}/index.ts", f"{joined}/index.tsx", f"{joined}/index.js",
+            joined.replace("/", "."),
+            f"{joined}/index".replace("/", "."),
+        ]
+        for cand in candidates:
+            if cand in module_records:
+                return module_records[cand]
+
+    # 2. Alias imports (@/components/Foo -> .../src/components/Foo or .../components/Foo)
+    if module_spec.startswith("@/"):
+        alias_rel = module_spec[2:].strip("/")
+        alias_dot = alias_rel.replace("/", ".")
+        for key, mod_id in module_records.items():
+            norm_key = key.replace("\\", "/")
+            stem = os.path.splitext(norm_key)[0]
+            if (
+                stem.endswith(f"/src/{alias_rel}")
+                or stem.endswith(f"/{alias_rel}")
+                or stem == f"src/{alias_rel}"
+                or stem == alias_rel
+                or key.endswith(f".{alias_dot}")
+                or key == alias_dot
+            ):
+                return mod_id
+
+    # 3. Direct & Python dotted prefix match (e.g., utils.common.execute -> utils.common)
+    for candidate in (module_spec, imp_name):
+        if not candidate:
+            continue
+        if candidate in module_records:
+            return module_records[candidate]
+        parts = candidate.split(".")
+        for i in range(len(parts), 0, -1):
+            prefix = ".".join(parts[:i])
+            if prefix in module_records:
+                return module_records[prefix]
+
+    return None
+
+
 def _report_progress(db: Session, job: AnalysisJob, percent: int, stage: str):
     """Persist progress so the UI can poll it; only commits when the value changes."""
     value = f"{max(0, min(100, int(percent)))}%"
@@ -184,19 +236,7 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
         src_module_id = file_result["module_id"]
         
         for imp in file_result["imports"]:
-            imp_name = imp.get("name", "")
-            # Check if imported name maps to any known module in project
-            matched_target_id = None
-            
-            if imp_name in module_records:
-                matched_target_id = module_records[imp_name]
-            else:
-                parts = imp_name.split(".")
-                for i in range(len(parts), 0, -1):
-                    prefix = ".".join(parts[:i])
-                    if prefix in module_records:
-                        matched_target_id = module_records[prefix]
-                        break
+            matched_target_id = _resolve_import_target(file_result["rel_path"], imp, module_records)
 
             if matched_target_id and matched_target_id != src_module_id:
                 existing_dep = db.query(Dependency).filter_by(
