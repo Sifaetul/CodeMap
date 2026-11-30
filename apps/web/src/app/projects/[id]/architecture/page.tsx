@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import ReactFlow, { Background, Controls, MiniMap, useNodesState, MarkerType, ReactFlowInstance } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Cpu, Network, MessageSquare, Send, Sparkles, X, Flame, Gauge } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Cpu, Network, MessageSquare, Send, Sparkles, X, Flame, Gauge, Download } from 'lucide-react';
 import CustomNode from '@/components/CustomNode';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -116,6 +116,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [showHealth, setShowHealth] = useState(false);
   const [impactReport, setImpactReport] = useState<any>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
+  const [typeFilter, setTypeFilter] = useState<'all' | 'file' | 'class' | 'function'>('all');
   
 
 
@@ -166,17 +167,18 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     return nodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
+      const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       return {
         ...n,
         data: {
           ...n.data,
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
-          dimmed: Boolean(impactReport && !isTarget && typeof depth !== 'number'),
+          dimmed: !matchesType || Boolean(impactReport && !isTarget && typeof depth !== 'number'),
         },
       };
     });
-  }, [nodes, showHealth, impactReport]);
+  }, [nodes, showHealth, impactReport, typeFilter]);
 
   // Static (non-animated, unfiltered) edges. Calls/imports are hidden by default and always
   // shown for the selected node, which keeps large graphs readable and fast to pan/zoom.
@@ -265,6 +267,38 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     }
   }, [params.id, selectedNodeId]);
 
+  const exportDiagram = useCallback((format: 'mermaid' | 'json') => {
+    const safeId = (id: string) => id.replace(/[^A-Za-z0-9_]/g, '_');
+    let content = '';
+    let ext = 'json';
+    let mime = 'application/json';
+    if (format === 'mermaid') {
+      ext = 'mmd';
+      mime = 'text/plain;charset=utf-8';
+      const lines = ['graph TD'];
+      nodes.forEach((n) => {
+        const label = String(n.data?.name || n.id).replace(/"/g, "'");
+        lines.push(`  ${safeId(n.id)}["${n.data?.type || 'node'}: ${label}"]`);
+      });
+      allEdges
+        .filter((e) => e.type !== 'containment')
+        .forEach((e) => {
+          const arrow = e.type === 'dependency' ? '-.->' : '-->';
+          lines.push(`  ${safeId(e.source)} ${arrow} ${safeId(e.target)}`);
+        });
+      content = lines.join('\n');
+    } else {
+      content = JSON.stringify({ nodes: nodes.map((n) => ({ id: n.id, ...n.data })), edges: allEdges }, null, 2);
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `architecture-${params.id.slice(0, 8)}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [nodes, allEdges, params.id]);
+
   // Search result picked: zoom to the node, select it and open its details panel
   const focusNode = useCallback((id: string) => {
     const node = rf?.getNode(id);
@@ -301,13 +335,27 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         <div className="flex-1 flex justify-center px-6">
           <GraphSearch items={searchItems} onPick={focusNode} />
         </div>
-        <div className="flex items-center gap-3">
-        <button 
-          onClick={() => router.push(`/projects/${params.id}`)}
-          className="flex items-center gap-2 text-sm font-medium text-gray-300 bg-gray-800/80 hover:bg-gray-700 hover:text-white px-4 py-2 rounded-lg transition-all border border-gray-700 shadow-sm"
-        >
-          <ArrowLeft size={16} /> Back to project
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => exportDiagram('mermaid')}
+            className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-gray-300 bg-gray-900/80 hover:bg-gray-800 hover:text-white px-3 py-2 rounded-lg transition border border-gray-700"
+            title="Export Mermaid diagram (.mmd)"
+          >
+            <Download size={14} /> Mermaid
+          </button>
+          <button
+            onClick={() => exportDiagram('json')}
+            className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-gray-300 bg-gray-900/80 hover:bg-gray-800 hover:text-white px-3 py-2 rounded-lg transition border border-gray-700"
+            title="Export architecture graph JSON"
+          >
+            <Download size={14} /> JSON
+          </button>
+          <button
+            onClick={() => router.push(`/projects/${params.id}`)}
+            className="flex items-center gap-2 text-sm font-medium text-gray-300 bg-gray-800/80 hover:bg-gray-700 hover:text-white px-4 py-2 rounded-lg transition-all border border-gray-700 shadow-sm"
+          >
+            <ArrowLeft size={16} /> Back to project
+          </button>
           <UserMenu />
         </div>
       </header>
@@ -368,6 +416,18 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               <Gauge size={12} />
               Health
             </button>
+            <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
+            <div className="hidden sm:flex items-center gap-1">
+              {(['all', 'file', 'class', 'function'] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setTypeFilter(t)}
+                  className={`px-2 py-0.5 rounded-full capitalize ${typeFilter === t ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40' : 'text-gray-500 hover:text-gray-300'}`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
             {impactReport && (
               <button
                 onClick={() => setImpactReport(null)}
@@ -540,7 +600,20 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                               <span className="text-[10px] font-bold text-[#7cc4f5] uppercase block mb-2 tracking-wider">Calls</span>
                               <ul className="text-sm space-y-2 text-gray-300">
                                 {entityDetails.callees.length === 0 ? <li className="text-gray-600 italic font-mono text-xs">No outgoing calls detected</li> :
-                                  entityDetails.callees.map((c: any) => <li key={c.id} className="flex items-center gap-2"><div className="w-1.5 h-1.5 rounded-full bg-[#7cc4f5]/80"></div><span className="font-mono">{c.name}</span></li>)
+                                  entityDetails.callees.map((c: any) => (
+                                    <li key={c.id}>
+                                      <button
+                                        onClick={() => focusNode(c.id)}
+                                        className="w-full flex items-center justify-between gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[#7cc4f5]/15 transition"
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-[#7cc4f5]/80 shrink-0"></span>
+                                          <span className="font-mono truncate">{c.name}</span>
+                                        </span>
+                                        <span className="text-[10px] text-[#7cc4f5]/80 uppercase">{c.type}</span>
+                                      </button>
+                                    </li>
+                                  ))
                                 }
                               </ul>
                             </div>
@@ -550,7 +623,20 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                               <p className="text-xs text-gray-400 mb-3 leading-relaxed">Modifying this entity will affect the following dependents:</p>
                               <ul className="text-sm space-y-2 text-gray-300">
                                 {entityDetails.callers.length === 0 ? <li className="text-gray-600 italic font-mono text-xs">No incoming calls detected</li> :
-                                  entityDetails.callers.map((c: any) => <li key={c.id} className="flex items-center gap-2"><div className="w-1.5 h-1.5 rounded-full bg-[#b49cf5]/80"></div><span className="font-mono">{c.name}</span></li>)
+                                  entityDetails.callers.map((c: any) => (
+                                    <li key={c.id}>
+                                      <button
+                                        onClick={() => focusNode(c.id)}
+                                        className="w-full flex items-center justify-between gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[#b49cf5]/15 transition"
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-[#b49cf5]/80 shrink-0"></span>
+                                          <span className="font-mono truncate">{c.name}</span>
+                                        </span>
+                                        <span className="text-[10px] text-[#c4b2f7]/80 uppercase">{c.type}</span>
+                                      </button>
+                                    </li>
+                                  ))
                                 }
                               </ul>
                             </div>

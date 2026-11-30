@@ -24,7 +24,7 @@
 - [x] 3.5 Conversation history endpoints (`GET/DELETE /chat/messages`) & frontend auto-restore on mount
 - [x] 3.6 Verification & Cross-check: 23/23 Unit/Integration tests passing (100% Pass Rate)
 
-## Phase 4: UI/UX & Frontend Polish [PENDING USER REVIEW]
-- [ ] 4.1 Unify design system & theme across dashboard and graph
-- [ ] 4.2 React Flow performance optimization (LOD, style cleanup)
-- [ ] 4.3 Rich code viewer with syntax highlighting in node details panel
+## Phase 4: UI/UX & Frontend Polish [COMPLETED]
+- [x] 4.1 Unify design system & theme across dashboard and graph
+- [x] 4.2 React Flow performance optimization (LOD, style cleanup, node type filters)
+- [x] 4.3 Rich code viewer with syntax highlighting, line numbers, and copy in node details panel
