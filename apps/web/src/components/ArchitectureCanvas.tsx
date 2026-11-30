@@ -39,6 +39,9 @@ export type EdgeRouteHint = {
 export type FolderRegion = {
   id: string;
   label: string;
+  kind?: 'folder' | 'file';
+  itemCount?: number;
+  isHighlighted?: boolean;
   depth: number;
   x: number;
   y: number;
@@ -1063,7 +1066,7 @@ export default function ArchitectureCanvas({
       const nodeMap = nodeMapRef.current;
       const allEdges = edgesRef.current;
 
-      // Render visual Folder Group Backdrop Containers first so the directory hierarchy reads clearly
+      // Render distinct frosted Folder / Subtree Container Zones so nested boundaries read clearly
       for (const reg of regionsRef.current) {
         if (
           reg.x + reg.w < visMinX ||
@@ -1073,34 +1076,116 @@ export default function ArchitectureCanvas({
         ) {
           continue;
         }
-        if (reg.depth > 1 && zoom < 0.22) continue;
+        if (reg.depth > 1 && zoom < 0.2) continue;
         ctx.save();
-        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, 18);
-        ctx.fillStyle = reg.depth === 1 ? 'rgba(15, 23, 56, 0.34)' : 'rgba(19, 30, 68, 0.24)';
+        const radius = 18;
+        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, radius);
+        ctx.fillStyle = reg.isHighlighted
+          ? 'rgba(14, 58, 92, 0.4)'
+          : reg.depth === 1
+            ? 'rgba(26, 37, 84, 0.42)'
+            : 'rgba(15, 46, 62, 0.38)';
         ctx.fill();
-        ctx.lineWidth = Math.max(1, (reg.depth === 1 ? 1.4 : 1.0) * invZ);
-        ctx.strokeStyle = reg.depth === 1 ? 'rgba(139, 147, 255, 0.24)' : 'rgba(94, 234, 212, 0.2)';
-        if (reg.depth > 1) ctx.setLineDash([7 * invZ, 5 * invZ]);
+
+        // Subtle top header wash inside container box so upper boundaries clearly anchor to the label
+        ctx.save();
+        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, radius);
+        ctx.clip();
+        const headerH = Math.min(76, reg.h * 0.35);
+        const topWash = ctx.createLinearGradient(reg.x, reg.y, reg.x, reg.y + headerH);
+        topWash.addColorStop(
+          0,
+          reg.isHighlighted
+            ? 'rgba(56, 189, 248, 0.16)'
+            : reg.depth === 1
+              ? 'rgba(129, 140, 248, 0.15)'
+              : 'rgba(45, 212, 191, 0.13)'
+        );
+        topWash.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = topWash;
+        ctx.fillRect(reg.x, reg.y, reg.w, headerH);
+        ctx.restore();
+
+        // Soft outer aura + clear zone border
+        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, radius);
+        ctx.lineWidth = Math.max(3, 5 * invZ);
+        ctx.strokeStyle = reg.isHighlighted
+          ? 'rgba(56, 189, 248, 0.16)'
+          : reg.depth === 1
+            ? 'rgba(129, 140, 248, 0.14)'
+            : 'rgba(45, 212, 191, 0.12)';
         ctx.stroke();
 
-        // Corner folder badge tag
-        if (zoom >= 0.16) {
-          const tagFontPx = Math.min(28, Math.max(11, 10.5 * invZ));
+        drawRoundRectPath(ctx, reg.x, reg.y, reg.w, reg.h, radius);
+        ctx.lineWidth = Math.max(1.25, (reg.depth === 1 ? 1.65 : 1.35) * invZ);
+        ctx.strokeStyle = reg.isHighlighted
+          ? 'rgba(56, 189, 248, 0.78)'
+          : reg.depth === 1
+            ? 'rgba(139, 147, 255, 0.58)'
+            : 'rgba(56, 226, 200, 0.54)';
+        if (reg.depth > 1) ctx.setLineDash([8 * invZ, 5 * invZ]);
+        ctx.stroke();
+
+        // Crisp self-explanatory Zone Header Badge centered strictly on pillY + ph/2
+        if (zoom >= 0.15) {
+          const tagFontPx = Math.min(20, Math.max(11, 11 * invZ));
+          const countFontPx = tagFontPx * 0.9;
           ctx.setLineDash([]);
+          const kindTag = reg.kind === 'file' ? 'File:' : reg.depth > 1 ? 'Subfolder:' : 'Folder:';
+          const nameText = reg.label;
+          const countText =
+            typeof reg.itemCount === 'number' && reg.itemCount > 0
+              ? `· ${reg.itemCount} ${reg.itemCount === 1 ? 'item' : 'items'}`
+              : '';
+
           ctx.font = `700 ${tagFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-          const tagText = reg.label;
-          const tw = ctx.measureText(tagText).width;
-          const pw = tw + tagFontPx * 1.1;
-          const ph = tagFontPx * 1.45;
-          drawRoundRectPath(ctx, reg.x + 12, reg.y - ph * 0.45, pw, ph, ph * 0.35);
-          ctx.fillStyle = 'rgba(10, 15, 40, 0.92)';
+          const kindW = ctx.measureText(kindTag).width;
+          const nameW = ctx.measureText(nameText).width;
+          ctx.font = `600 ${countFontPx}px ui-monospace, SFMono-Regular, monospace`;
+          const countW = countText ? ctx.measureText(countText).width : 0;
+
+          const padX = tagFontPx * 0.75;
+          const iconGap = tagFontPx * 1.4;
+          const gap = tagFontPx * 0.4;
+          const countGap = countText ? tagFontPx * 0.55 : 0;
+          const pw = padX * 2 + iconGap + kindW + gap + nameW + countGap + countW;
+          const ph = tagFontPx * 1.9;
+          const pillX = reg.x + 14;
+          const pillY = reg.y - ph / 2;
+          const pillCy = pillY + ph / 2;
+
+          drawRoundRectPath(ctx, pillX, pillY, pw, ph, ph * 0.38);
+          ctx.fillStyle = 'rgba(8, 12, 30, 0.96)';
           ctx.fill();
-          ctx.lineWidth = Math.max(1, invZ);
+          ctx.lineWidth = Math.max(1.15, 1.25 * invZ);
           ctx.strokeStyle = reg.color;
           ctx.stroke();
-          ctx.fillStyle = reg.color;
+
+          // Vector folder/file icon inside left of pill
+          const iconScale = tagFontPx / 13.5;
+          ctx.save();
+          ctx.translate(pillX + padX + tagFontPx * 0.45, pillCy);
+          ctx.scale(iconScale, iconScale);
+          drawTypeGlyph(ctx, reg.kind || 'folder', 0, 0);
+          ctx.restore();
+
           ctx.textBaseline = 'middle';
-          ctx.fillText(tagText, reg.x + 12 + tagFontPx * 0.55, reg.y + ph * 0.28);
+          ctx.textAlign = 'left';
+          let curX = pillX + padX + iconGap;
+          ctx.font = `700 ${tagFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+          ctx.fillStyle = reg.color;
+          ctx.fillText(kindTag, curX, pillCy);
+          curX += kindW + gap;
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(nameText, curX, pillCy);
+          curX += nameW + countGap;
+
+          if (countText) {
+            ctx.font = `600 ${countFontPx}px ui-monospace, SFMono-Regular, monospace`;
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText(countText, curX, pillCy);
+          }
         }
         ctx.restore();
       }

@@ -172,6 +172,27 @@ const getLayoutedNodes = (
     const selfW = isRoot ? ROOT_W : NODE_W;
     const selfH = isRoot ? ROOT_H : NODE_H;
 
+    const pushNodeRegion = (rx: number, ry: number, rw: number, rh: number, padX: number, padTop: number, padBottom: number) => {
+      const fullPath = String(node?.data?.full_path || node?.data?.name || '');
+      const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+      const isExplicitHighlight = highlightedRegionId === id;
+      if ((isFolder && depth <= 2) || isExplicitHighlight) {
+        folderRegions.push({
+          id,
+          label: fullPath || node?.data?.name || (isFolder ? 'folder' : 'file'),
+          kind: isFolder ? 'folder' : 'file',
+          itemCount: staticCounts[id] ?? (children[id]?.length || 0),
+          isHighlighted: isExplicitHighlight,
+          depth: isExplicitHighlight && (!isFolder || depth > 2) ? 2 : depth,
+          x: rx - padX,
+          y: ry - padTop,
+          w: rw + padX * 2,
+          h: rh + padTop + padBottom,
+          color: isExplicitHighlight ? '#38bdf8' : depth === 1 ? '#a5b4fc' : '#5eead4',
+        });
+      }
+    };
+
     const kids = (children[id] || []).filter((k) => !visiting.has(k));
     if (!kids.length) {
       visiting.delete(id);
@@ -220,22 +241,7 @@ const getLayoutedNodes = (
           const busY = y + selfH + topGap * 0.48;
           const leafX = isRoot || multiCol ? x + (w - leafBox.w) / 2 : x;
           leafBox.place(leafX, childY, out, isRoot || multiCol ? busY : undefined);
-
-          const fullPath = String(node?.data?.full_path || node?.data?.name || '');
-          const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
-          const isExplicitHighlight = highlightedRegionId === id;
-          if ((isFolder && depth <= 2) || isExplicitHighlight) {
-            folderRegions.push({
-              id,
-              label: fullPath || node?.data?.name || 'folder',
-              depth: isExplicitHighlight && (!isFolder || depth > 2) ? 2 : depth,
-              x: x - 18,
-              y: y - 16,
-              w: w + 36,
-              h: totalH + 32,
-              color: isExplicitHighlight ? '#38bdf8' : depth === 1 ? '#a5b4fc' : '#5eead4',
-            });
-          }
+          pushNodeRegion(x, y, w, totalH, 20, 22, 20);
         },
       };
     }
@@ -269,22 +275,7 @@ const getLayoutedNodes = (
       place: (x, y, out) => {
         out[id] = { x: x + (w - selfW) / 2, y };
         block.place(x + (w - block.w) / 2, y + selfH + gapY, out);
-
-        const fullPath = String(node?.data?.full_path || node?.data?.name || '');
-        const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
-        const isExplicitHighlight = highlightedRegionId === id;
-        if ((isFolder && depth <= 2) || isExplicitHighlight) {
-          folderRegions.push({
-            id,
-            label: fullPath || node?.data?.name || 'folder',
-            depth: isExplicitHighlight && (!isFolder || depth > 2) ? 2 : depth,
-            x: x - 20,
-            y: y - 16,
-            w: w + 40,
-            h: totalH + 34,
-            color: isExplicitHighlight ? '#38bdf8' : depth === 1 ? '#a5b4fc' : '#5eead4',
-          });
-        }
+        pushNodeRegion(x, y, w, totalH, 22, 26, 22);
       },
     };
   };
