@@ -14,10 +14,15 @@ const NODE_W = 220;
 const NODE_H = 64;
 const ROOT_W = 340;
 const ROOT_H = 92;
-const GAP_X = 48;
-const GAP_Y = 88;
-const ROOT_GAP_Y = 136;
-const SPINE_GUTTER = 30;
+const GAP_X = 36;
+const GAP_Y = 72;
+const ROOT_GAP_Y = 112;
+const LEAF_TOP_GAP = 24;
+const LEAF_MULTI_GAP = 54;
+const STACK_INDENT = 32;
+const STACK_GAP_Y = 14;
+const MAX_LEAF_COL_ITEMS = 12;
+const SPINE_GUTTER = 28;
 
 type Box = {
   id: string;
@@ -25,25 +30,23 @@ type Box = {
   h: number;
   count: number;
   isFolder: boolean;
-  place: (x: number, y: number, out: Record<string, { x: number; y: number }>) => void;
+  isLeafGroup?: boolean;
+  place: (x: number, y: number, out: Record<string, { x: number; y: number }>, parentBusY?: number) => void;
 };
 
-// Packs child boxes into wrapped rows and records orthogonal tree-bus routing hints
-// so folder-to-file connections branch neatly without crossing through sibling cards.
-const packRows = (
+// Packs hierarchical branch subtrees cleanly into balanced horizontal rows with orthogonal bus routing.
+const packBranchRow = (
   boxes: Box[],
   parentId?: string,
   gapY = GAP_Y,
+  maxRowW = 1380,
   edgeRoutes?: Record<string, EdgeRouteHint>
 ) => {
-  const area = boxes.reduce((a, b) => a + (b.w + GAP_X) * (b.h + gapY), 0);
-  const widest = boxes.reduce((m, b) => Math.max(m, b.w), 0);
-  const targetW = Math.max(widest, Math.sqrt(area * 2.5));
   const rows: { items: Box[]; w: number; h: number }[] = [];
   let row = { items: [] as Box[], w: 0, h: 0 };
   boxes.forEach((b) => {
     const nextW = row.items.length ? row.w + GAP_X + b.w : b.w;
-    if (row.items.length && nextW > targetW) {
+    if (row.items.length && nextW > maxRowW) {
       rows.push(row);
       row = { items: [], w: 0, h: 0 };
     }
@@ -66,15 +69,21 @@ const packRows = (
     rows.forEach((r) => {
       let cx = x + spinePad + (contentW - r.w) / 2;
       const rowBusY = cy - gapY * 0.42;
+      const busY = hasMultiRows ? rowBusY : parentBusY;
       r.items.forEach((b) => {
-        if (parentId && edgeRoutes) {
-          edgeRoutes[`${parentId}->${b.id}`] = {
-            spineX,
-            rowBusY: hasMultiRows ? rowBusY : parentBusY,
-            parentBusY,
-          };
+        if (b.isLeafGroup) {
+          b.place(cx, cy, out, busY);
+        } else {
+          if (parentId && edgeRoutes) {
+            edgeRoutes[`${parentId}->${b.id}`] = {
+              mode: 'bus',
+              spineX,
+              rowBusY: busY,
+              parentBusY,
+            };
+          }
+          b.place(cx, cy, out);
         }
-        b.place(cx, cy, out);
         cx += b.w + GAP_X;
       });
       cy += r.h + gapY;
@@ -83,8 +92,55 @@ const packRows = (
   return { w, h, place };
 };
 
-// Lays out the containment hierarchy (root > folder > file > module > function/class) only.
-// Call and import edges are drawn on top without distorting the tree layout.
+// Stacks direct leaf items inside tidy indented vertical spine columns (├─ cards) so folders
+// remain narrow, scannable, and clearly connected without wide horizontal scatter.
+const buildLeafColumnsBox = (
+  leafIds: string[],
+  parentId: string,
+  nodeById: Map<string, any>,
+  needsBus: boolean,
+  edgeRoutes: Record<string, EdgeRouteHint>
+): Box => {
+  const numCols = Math.max(1, Math.ceil(leafIds.length / MAX_LEAF_COL_ITEMS));
+  const perCol = Math.ceil(leafIds.length / numCols);
+  const cols: string[][] = [];
+  for (let i = 0; i < leafIds.length; i += perCol) {
+    cols.push(leafIds.slice(i, i + perCol));
+  }
+  const colW = STACK_INDENT + NODE_W;
+  const colGap = 24;
+  const w = cols.length * colW + Math.max(0, cols.length - 1) * colGap;
+  const maxItems = cols.reduce((m, c) => Math.max(m, c.length), 0);
+  const h = maxItems * NODE_H + Math.max(0, maxItems - 1) * STACK_GAP_Y;
+
+  return {
+    id: `__leaves__${parentId}`,
+    w,
+    h,
+    count: leafIds.length,
+    isFolder: false,
+    isLeafGroup: true,
+    place: (x, y, out, parentBusY) => {
+      cols.forEach((col, cIdx) => {
+        const colX = x + cIdx * (colW + colGap);
+        const spineX = colX + 14;
+        let cy = y;
+        col.forEach((cid) => {
+          out[cid] = { x: colX + STACK_INDENT, y: cy };
+          edgeRoutes[`${parentId}->${cid}`] =
+            needsBus || cols.length > 1 || typeof parentBusY === 'number'
+              ? { mode: 'spine', spineX, parentBusY: parentBusY ?? y - LEAF_MULTI_GAP * 0.52 }
+              : { mode: 'spine', spineX };
+          const n = nodeById.get(cid);
+          cy += (n?.data?.isRoot ? ROOT_H : NODE_H) + STACK_GAP_Y;
+        });
+      });
+    },
+  };
+};
+
+// Lays out only currently visible containment hierarchy using balanced branch rows + vertical
+// leaf spines. Calls and imports overlay without distorting the structural grid.
 const getLayoutedNodes = (nodes: any[], edges: any[]) => {
   const nodeById = new Map<string, any>();
   nodes.forEach((n) => nodeById.set(n.id, n));
@@ -101,6 +157,7 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
   const edgeRoutes: Record<string, EdgeRouteHint> = {};
   const folderRegions: FolderRegion[] = [];
   const visiting = new Set<string>();
+  const typeOrder: Record<string, number> = { folder: 0, file: 1, module: 2, class: 3, function: 4 };
 
   const boxFor = (id: string): Box => {
     visiting.add(id);
@@ -109,24 +166,90 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
     const isFolder = node?.data?.type === 'folder';
     const selfW = isRoot ? ROOT_W : NODE_W;
     const selfH = isRoot ? ROOT_H : NODE_H;
-    const gapY = isRoot ? ROOT_GAP_Y : GAP_Y;
 
     const kids = (children[id] || []).filter((k) => !visiting.has(k));
-    const self = (x: number, y: number, out: Record<string, { x: number; y: number }>) => {
-      out[id] = { x, y };
-    };
     if (!kids.length) {
       visiting.delete(id);
-      return { id, w: selfW, h: selfH, count: 1, isFolder, place: self };
+      return {
+        id,
+        w: selfW,
+        h: selfH,
+        count: 1,
+        isFolder,
+        place: (x, y, out) => {
+          out[id] = { x, y };
+        },
+      };
     }
 
-    const childBoxes = kids.map(boxFor).sort((a, b) => {
+    const branchIds = kids.filter((k) => (children[k] || []).some((gk) => !visiting.has(gk) && gk !== k));
+    const leafIds = kids
+      .filter((k) => !branchIds.includes(k))
+      .sort((a, b) => {
+        const na = nodeById.get(a);
+        const nb = nodeById.get(b);
+        const oa = typeOrder[na?.data?.type || ''] ?? 9;
+        const ob = typeOrder[nb?.data?.type || ''] ?? 9;
+        if (oa !== ob) return oa - ob;
+        return String(na?.data?.name || a).localeCompare(String(nb?.data?.name || b));
+      });
+
+    // Only leaves directly under this parent: ultra-compact indented vertical spine column(s)
+    if (!branchIds.length) {
+      const multiCol = leafIds.length > MAX_LEAF_COL_ITEMS;
+      const topGap = isRoot ? ROOT_GAP_Y : multiCol ? LEAF_MULTI_GAP : LEAF_TOP_GAP;
+      const leafBox = buildLeafColumnsBox(leafIds, id, nodeById, isRoot || multiCol, edgeRoutes);
+      visiting.delete(id);
+      const w = Math.max(selfW, leafBox.w);
+      const totalH = selfH + topGap + leafBox.h;
+      return {
+        id,
+        w,
+        h: totalH,
+        count: 1 + leafBox.count,
+        isFolder,
+        place: (x, y, out) => {
+          const selfX = isRoot || multiCol ? x + (w - selfW) / 2 : x;
+          out[id] = { x: selfX, y };
+          const childY = y + selfH + topGap;
+          const busY = y + selfH + topGap * 0.48;
+          const leafX = isRoot || multiCol ? x + (w - leafBox.w) / 2 : x;
+          leafBox.place(leafX, childY, out, isRoot || multiCol ? busY : undefined);
+
+          if (isFolder) {
+            const fullPath = String(node?.data?.full_path || node?.data?.name || '');
+            const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+            if (depth <= 2) {
+              folderRegions.push({
+                id,
+                label: fullPath || node?.data?.name || 'folder',
+                depth,
+                x: x - 12,
+                y: y - 10,
+                w: w + 24,
+                h: totalH + 22,
+                color: depth === 1 ? '#a5b4fc' : '#5eead4',
+              });
+            }
+          }
+        },
+      };
+    }
+
+    const branchBoxes = branchIds.map(boxFor).sort((a, b) => {
       if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
       if (b.count !== a.count) return b.count - a.count;
       return a.id.localeCompare(b.id);
     });
-    const totalCount = 1 + childBoxes.reduce((acc, cb) => acc + cb.count, 0);
-    const block = packRows(childBoxes, id, gapY, edgeRoutes);
+    if (leafIds.length > 0) {
+      const leafBox = buildLeafColumnsBox(leafIds, id, nodeById, true, edgeRoutes);
+      branchBoxes.unshift(leafBox);
+    }
+
+    const totalCount = 1 + branchBoxes.reduce((acc, cb) => acc + cb.count, 0);
+    const gapY = isRoot ? ROOT_GAP_Y : GAP_Y;
+    const maxRowW = isRoot ? 2400 : 1380;
+    const block = packBranchRow(branchBoxes, id, gapY, maxRowW, edgeRoutes);
     visiting.delete(id);
     const w = Math.max(selfW, block.w);
     const totalH = selfH + gapY + block.h;
@@ -138,12 +261,12 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
       count: totalCount,
       isFolder,
       place: (x, y, out) => {
-        self(x + (w - selfW) / 2, y, out);
+        out[id] = { x: x + (w - selfW) / 2, y };
         block.place(x + (w - block.w) / 2, y + selfH + gapY, out);
 
         if (isFolder) {
           const fullPath = String(node?.data?.full_path || node?.data?.name || '');
-          const depth = fullPath ? fullPath.split('/').filter(Boolean).length : 1;
+          const depth = node?.data?.isSyntheticGroup ? 1 : fullPath ? fullPath.split('/').filter(Boolean).length : 1;
           if (depth <= 2) {
             folderRegions.push({
               id,
@@ -166,9 +289,8 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
     .map((n) => boxFor(n.id))
     .sort((a, b) => (a.id === 'project-root' ? -1 : b.id === 'project-root' ? 1 : b.count - a.count));
   const positions: Record<string, { x: number; y: number }> = {};
-  packRows(roots).place(0, 0, positions);
+  packBranchRow(roots, undefined, GAP_Y, 2600).place(0, 0, positions);
 
-  // Outer regions render underneath inner nested regions
   folderRegions.sort((a, b) => a.depth - b.depth);
 
   const layoutedNodes = nodes.map((n) => ({
@@ -182,12 +304,79 @@ const getLayoutedNodes = (nodes: any[], edges: any[]) => {
 
 const EDGE_COLORS: Record<string, string> = { call: '#5ad2ff', dependency: '#fde047', containment: '#8b93ff' };
 
+type HierarchyMeta = {
+  parentOf: Record<string, string>;
+  childrenOf: Record<string, string[]>;
+  hasExpandable: (id: string) => boolean;
+  descendantCountOf: Record<string, number>;
+};
+
+function buildHierarchyMeta(rawNodes: CanvasNode[], rawEdges: any[]): HierarchyMeta {
+  const byId = new Map<string, CanvasNode>();
+  rawNodes.forEach((n) => byId.set(n.id, n));
+  const parentOf: Record<string, string> = {};
+  const childrenOf: Record<string, string[]> = {};
+  rawEdges.forEach((e) => {
+    if (e.type !== 'containment' || !byId.has(e.source) || !byId.has(e.target) || parentOf[e.target]) return;
+    parentOf[e.target] = e.source;
+    (childrenOf[e.source] ||= []).push(e.target);
+  });
+
+  const descendantCountOf: Record<string, number> = {};
+  const countMemo = (id: string, stack = new Set<string>()): number => {
+    if (typeof descendantCountOf[id] === 'number') return descendantCountOf[id];
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    let total = 0;
+    for (const cid of childrenOf[id] || []) {
+      const child = byId.get(cid);
+      const isEmptyModuleWrapper =
+        child?.data?.type === 'module' && (childrenOf[cid] || []).length === 0;
+      if (!isEmptyModuleWrapper) {
+        total += 1 + countMemo(cid, stack);
+      }
+    }
+    stack.delete(id);
+    descendantCountOf[id] = total;
+    return total;
+  };
+  rawNodes.forEach((n) => countMemo(n.id));
+
+  const hasExpandable = (id: string) => (descendantCountOf[id] || 0) > 0;
+  return { parentOf, childrenOf, hasExpandable, descendantCountOf };
+}
+
+function computeCollapsedForLevel(
+  level: 'folders' | 'files' | 'all',
+  rawNodes: CanvasNode[],
+  meta: HierarchyMeta
+): Set<string> {
+  const next = new Set<string>();
+  if (level === 'all') return next;
+  for (const n of rawNodes) {
+    if (n.id === 'project-root' || !meta.hasExpandable(n.id)) continue;
+    if (level === 'files') {
+      if (n.data?.type === 'file') next.add(n.id);
+    } else if (level === 'folders') {
+      const isRootFiles = n.id === 'folder-__root_files__';
+      const parentId = meta.parentOf[n.id];
+      const isDeepFolder = n.data?.type === 'folder' && parentId && parentId !== 'project-root';
+      if (n.data?.type === 'file' || isRootFiles || isDeepFolder) {
+        next.add(n.id);
+      }
+    }
+  }
+  return next;
+}
+
 export default function ArchitecturePage({ params }: { params: { id: string } }) {
   const router = useRouter();
-  const [nodes, setNodes] = useState<CanvasNode[]>([]);
+  const [rawNodes, setRawNodes] = useState<CanvasNode[]>([]);
   const [allEdges, setAllEdges] = useState<any[]>([]);
-  const [folderRegions, setFolderRegions] = useState<FolderRegion[]>([]);
-  const [edgeRoutes, setEdgeRoutes] = useState<Record<string, EdgeRouteHint>>({});
+  const [viewLevel, setViewLevel] = useState<'folders' | 'files' | 'all'>('files');
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [manualPositions, setManualPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [fitViewNonce, setFitViewNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingStage, setLoadingStage] = useState('Downloading graph...');
   const [showLayers, setShowLayers] = useState({ containment: true, call: false, dependency: false });
@@ -224,7 +413,6 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           const projectTitle = projData?.name || 'Repository Root';
 
           setLoadingStage(`Building layout for ${data.nodes.length} nodes...`);
-          // Let the loading message paint before the (synchronous) layout runs
           await new Promise((r) => setTimeout(r, 30));
 
           const styledNodes: any[] = data.nodes.map((n: any) => {
@@ -249,6 +437,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               rawEdges.filter((e) => e.type === 'containment').map((e) => e.target)
             );
             const topRoots = styledNodes.filter((n) => !targetSet.has(n.id));
+            const topRootFiles = topRoots.filter((n) => n.data.type === 'file');
+            const topRootOther = topRoots.filter((n) => n.data.type !== 'file');
             const filesCount = styledNodes.filter((n) => n.data.type === 'file').length;
             const entitiesCount = styledNodes.filter(
               (n) => n.data.type !== 'file' && n.data.type !== 'folder'
@@ -268,22 +458,60 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                 full_path: '/',
               },
             });
-            topRoots.forEach((rootItem) => {
+
+            if (topRootFiles.length >= 3) {
+              const rootFilesId = 'folder-__root_files__';
+              styledNodes.push({
+                id: rootFilesId,
+                type: 'custom',
+                data: {
+                  type: 'folder',
+                  name: 'Root files',
+                  full_path: 'Root files',
+                  isSyntheticGroup: true,
+                },
+              });
               rawEdges.push({
-                id: `edge-contain-project-root-${rootItem.id}`,
+                id: `edge-contain-project-root-${rootFilesId}`,
                 source: 'project-root',
-                target: rootItem.id,
+                target: rootFilesId,
                 type: 'containment',
               });
-            });
+              topRootFiles.forEach((f) => {
+                rawEdges.push({
+                  id: `edge-contain-${rootFilesId}-${f.id}`,
+                  source: rootFilesId,
+                  target: f.id,
+                  type: 'containment',
+                });
+              });
+              topRootOther.forEach((rootItem) => {
+                rawEdges.push({
+                  id: `edge-contain-project-root-${rootItem.id}`,
+                  source: 'project-root',
+                  target: rootItem.id,
+                  type: 'containment',
+                });
+              });
+            } else {
+              topRoots.forEach((rootItem) => {
+                rawEdges.push({
+                  id: `edge-contain-project-root-${rootItem.id}`,
+                  source: 'project-root',
+                  target: rootItem.id,
+                  type: 'containment',
+                });
+              });
+            }
           }
 
-          const layout = getLayoutedNodes(styledNodes, rawEdges);
-          setNodes(layout.layoutedNodes);
-          setFolderRegions(layout.folderRegions);
-          setEdgeRoutes(layout.edgeRoutes);
-          setSearchItems(styledNodes.map((n: any) => ({ id: n.id, name: n.data.name, type: n.data.type })));
+          const meta = buildHierarchyMeta(styledNodes, rawEdges);
+          const initialCollapsed = computeCollapsedForLevel('files', styledNodes, meta);
+          setRawNodes(styledNodes);
           setAllEdges(rawEdges);
+          setCollapsedIds(initialCollapsed);
+          setManualPositions({});
+          setSearchItems(styledNodes.map((n: any) => ({ id: n.id, name: n.data.name, type: n.data.type })));
         }
       } catch (err) {
         console.error(err);
@@ -292,16 +520,63 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       }
     };
     fetchGraph();
-  }, [params.id, router, setNodes]);
+  }, [params.id, router]);
+
+  const hierarchyMeta = useMemo(() => buildHierarchyMeta(rawNodes, allEdges), [rawNodes, allEdges]);
+
+  const visibleGraph = useMemo(() => {
+    if (!rawNodes.length) {
+      return {
+        layoutedNodes: [] as CanvasNode[],
+        folderRegions: [] as FolderRegion[],
+        edgeRoutes: {} as Record<string, EdgeRouteHint>,
+        visibleIds: new Set<string>(),
+      };
+    }
+    const visibleRawNodes = rawNodes.filter((n) => {
+      let cur = hierarchyMeta.parentOf[n.id];
+      const guard = new Set<string>();
+      while (cur && !guard.has(cur)) {
+        guard.add(cur);
+        if (collapsedIds.has(cur) && hierarchyMeta.hasExpandable(cur)) {
+          return false;
+        }
+        cur = hierarchyMeta.parentOf[cur];
+      }
+      return true;
+    });
+
+    const visibleIds = new Set(visibleRawNodes.map((n) => n.id));
+    const visibleContainment = allEdges.filter(
+      (e) => e.type === 'containment' && visibleIds.has(e.source) && visibleIds.has(e.target)
+    );
+    const layout = getLayoutedNodes(visibleRawNodes, visibleContainment);
+    const annotatedNodes = layout.layoutedNodes.map((n) => ({
+      ...n,
+      data: {
+        ...n.data,
+        hasChildren: hierarchyMeta.hasExpandable(n.id),
+        isCollapsed: collapsedIds.has(n.id),
+        hiddenCount: hierarchyMeta.descendantCountOf[n.id] || 0,
+      },
+    }));
+    return {
+      layoutedNodes: annotatedNodes,
+      folderRegions: layout.folderRegions,
+      edgeRoutes: layout.edgeRoutes,
+      visibleIds,
+    };
+  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta]);
 
   const renderedNodes = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
-    return nodes.map((n) => {
+    return visibleGraph.layoutedNodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       return {
         ...n,
+        position: manualPositions[n.id] || n.position,
         data: {
           ...n.data,
           showHealth,
@@ -310,48 +585,95 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         },
       };
     });
-  }, [nodes, showHealth, impactReport, typeFilter]);
+  }, [visibleGraph.layoutedNodes, manualPositions, showHealth, impactReport, typeFilter]);
 
-  // Static (non-animated, unfiltered) edges. Calls/imports are hidden by default and always
-  // shown for the selected node, which keeps large graphs readable and fast to pan/zoom.
+  // Structure edges render for visible containment nodes; Calls & Imports automatically remap
+  // collapsed internal functions onto their nearest visible File or Folder card (deduplicated).
   const edges: CanvasEdge[] = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
-    const visible = allEdges.filter((e: any) => {
-      const touchesSelected = selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId);
-      const touchesImpact = Boolean(
-        depths &&
-          ((e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
-            (e.target === impactReport?.target_id || typeof depths[e.target] === 'number'))
-      );
-      return touchesSelected || touchesImpact || (showLayers as any)[e.type];
-    });
+    const { visibleIds, edgeRoutes } = visibleGraph;
+    const visibleAncestor = (id: string): string | null => {
+      let cur: string | undefined = id;
+      const guard = new Set<string>();
+      while (cur && !guard.has(cur)) {
+        if (visibleIds.has(cur)) return cur;
+        guard.add(cur);
+        cur = hierarchyMeta.parentOf[cur];
+      }
+      return null;
+    };
 
-    return visible.map((e: any) => {
-      const isImpactEdge = Boolean(
+    const grouped = new Map<
+      string,
+      { id: string; source: string; target: string; type: string; isImpact: boolean; touchesSelected: boolean; touchesImpact: boolean; weight: number }
+    >();
+
+    for (const e of allEdges) {
+      const isContainment = e.type === 'containment';
+      if (isContainment) {
+        if (!visibleIds.has(e.source) || !visibleIds.has(e.target)) continue;
+      }
+
+      const src = isContainment ? e.source : visibleAncestor(e.source);
+      const tgt = isContainment ? e.target : visibleAncestor(e.target);
+      if (!src || !tgt || src === tgt) continue;
+
+      const rawImpact = Boolean(
         depths &&
           (e.source === impactReport?.target_id || typeof depths[e.source] === 'number') &&
           (e.target === impactReport?.target_id || typeof depths[e.target] === 'number') &&
-          e.type !== 'containment'
+          !isContainment
       );
-      const color = isImpactEdge ? '#fb7185' : EDGE_COLORS[e.type] || EDGE_COLORS.containment;
-      const highlighted = isImpactEdge || (!!selectedNodeId && (e.source === selectedNodeId || e.target === selectedNodeId));
-      const isStructure = e.type === 'containment';
-      const base = isStructure ? 2.1 : 2.6;
-      return {
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        type: e.type,
+      const touchesImpact = Boolean(
+        depths &&
+          ((src === impactReport?.target_id || typeof depths[src] === 'number') &&
+            (tgt === impactReport?.target_id || typeof depths[tgt] === 'number'))
+      );
+      const touchesSelected = Boolean(selectedNodeId && (src === selectedNodeId || tgt === selectedNodeId));
+      const key = isContainment ? `c|${e.id}` : `${e.type}|${src}|${tgt}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.weight += 1;
+        existing.isImpact = existing.isImpact || rawImpact;
+        existing.touchesSelected = existing.touchesSelected || touchesSelected;
+        existing.touchesImpact = existing.touchesImpact || touchesImpact;
+      } else {
+        grouped.set(key, {
+          id: isContainment ? e.id : `remapped-${e.type}-${src}-${tgt}`,
+          source: src,
+          target: tgt,
+          type: e.type,
+          isImpact: rawImpact,
+          touchesSelected,
+          touchesImpact,
+          weight: 1,
+        });
+      }
+    }
+
+    const result: CanvasEdge[] = [];
+    grouped.forEach((g) => {
+      if (!g.touchesSelected && !g.touchesImpact && !(showLayers as any)[g.type]) return;
+      const isStructure = g.type === 'containment';
+      const color = g.isImpact ? '#fb7185' : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
+      const highlighted = g.isImpact || g.touchesSelected;
+      const base = isStructure ? 2.1 : Math.min(3.8, 2.5 + Math.log2(Math.max(1, g.weight)) * 0.4);
+      result.push({
+        id: g.id,
+        source: g.source,
+        target: g.target,
+        type: g.type,
         color,
-        strokeWidth: highlighted ? base + 1.6 : base,
-        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.32 : isStructure ? 0.72 : 0.92,
-        dashed: e.type === 'dependency',
+        strokeWidth: highlighted ? base + 1.5 : base,
+        opacity: highlighted ? 1 : selectedNodeId || impactReport ? 0.3 : isStructure ? 0.78 : 0.92,
+        dashed: g.type === 'dependency',
         highlighted,
         arrow: !isStructure,
-        route: isStructure ? edgeRoutes[`${e.source}->${e.target}`] : undefined,
-      };
+        route: isStructure ? edgeRoutes[`${g.source}->${g.target}`] : undefined,
+      });
     });
-  }, [allEdges, showLayers, selectedNodeId, impactReport, edgeRoutes]);
+    return result;
+  }, [allEdges, showLayers, selectedNodeId, impactReport, visibleGraph, hierarchyMeta]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
     setSelectedNodeId(nodeId);
@@ -361,23 +683,24 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       setImpactReport(null);
     }
 
-    if (nodeId === 'project-root') {
-      const rootNode = nodes.find((n) => n.id === 'project-root');
-      const childIds = new Set(
-        allEdges.filter((e) => e.source === 'project-root' && e.type === 'containment').map((e) => e.target)
-      );
-      const topChildren = nodes
+    if (nodeId === 'project-root' || nodeId === 'folder-__root_files__') {
+      const targetNode = rawNodes.find((n) => n.id === nodeId);
+      const childIds = new Set(hierarchyMeta.childrenOf[nodeId] || []);
+      const topChildren = rawNodes
         .filter((n) => childIds.has(n.id))
         .map((n) => ({ id: n.id, name: n.data.name, type: n.data.type }));
+      const isRoot = nodeId === 'project-root';
       setEntityDetails({
-        name: rootNode?.data?.name || 'Repository Root',
-        type: 'repository',
-        file_path: '/',
+        name: targetNode?.data?.name || (isRoot ? 'Repository Root' : 'Root files'),
+        type: isRoot ? 'repository' : 'folder',
+        file_path: isRoot ? '/' : '(repository root)',
         start_line: 1,
-        end_line: rootNode?.data?.filesCount || 1,
+        end_line: isRoot ? targetNode?.data?.filesCount || 1 : topChildren.length || 1,
         callers: [],
         callees: topChildren,
-        source_code: `// Repository overview: ${rootNode?.data?.filesCount ?? 0} files, ${rootNode?.data?.foldersCount ?? 0} folders, ${rootNode?.data?.entitiesCount ?? 0} entities.`,
+        source_code: isRoot
+          ? `// Repository overview: ${targetNode?.data?.filesCount ?? 0} files, ${targetNode?.data?.foldersCount ?? 0} folders, ${targetNode?.data?.entitiesCount ?? 0} entities.`
+          : `// Top-level repository files (${topChildren.length} items): click any child below or toggle + to expand.`,
       });
       return;
     }
@@ -393,15 +716,35 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     } catch(e) {
       console.error(e);
     }
-  }, [params.id, impactReport, nodes, allEdges]);
+  }, [params.id, impactReport, rawNodes, hierarchyMeta]);
+
+  const handleToggleCollapse = useCallback((nodeId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+    setManualPositions({});
+  }, []);
+
+  const handleSelectViewLevel = useCallback(
+    (level: 'folders' | 'files' | 'all') => {
+      setViewLevel(level);
+      setCollapsedIds(computeCollapsedForLevel(level, rawNodes, hierarchyMeta));
+      setManualPositions({});
+      setFitViewNonce((n) => n + 1);
+    },
+    [rawNodes, hierarchyMeta]
+  );
 
   const handleNodePositionChange = useCallback((nodeId: string, pos: { x: number; y: number }) => {
-    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, position: pos } : n)));
+    setManualPositions((prev) => ({ ...prev, [nodeId]: pos }));
   }, []);
 
   const selectedNodeData = useMemo(
-    () => nodes.find((n) => n.id === selectedNodeId)?.data ?? null,
-    [nodes, selectedNodeId]
+    () => rawNodes.find((n) => n.id === selectedNodeId)?.data ?? null,
+    [rawNodes, selectedNodeId]
   );
 
   const runImpactSimulation = useCallback(async () => {
@@ -432,7 +775,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       ext = 'mmd';
       mime = 'text/plain;charset=utf-8';
       const lines = ['graph TD'];
-      nodes.forEach((n) => {
+      rawNodes.forEach((n) => {
         const label = String(n.data?.name || n.id).replace(/"/g, "'");
         lines.push(`  ${safeId(n.id)}["${n.data?.type || 'node'}: ${label}"]`);
       });
@@ -444,7 +787,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         });
       content = lines.join('\n');
     } else {
-      content = JSON.stringify({ nodes: nodes.map((n) => ({ id: n.id, ...n.data })), edges: allEdges }, null, 2);
+      content = JSON.stringify({ nodes: rawNodes.map((n) => ({ id: n.id, ...n.data })), edges: allEdges }, null, 2);
     }
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -453,14 +796,41 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     a.download = `architecture-${params.id.slice(0, 8)}.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [nodes, allEdges, params.id]);
+  }, [rawNodes, allEdges, params.id]);
 
-  // Search result picked: zoom to the node, select it and open its details panel
-  const focusNode = useCallback((id: string) => {
-    focusCounterRef.current += 1;
-    setFocusRequest({ nodeId: id, nonce: focusCounterRef.current });
-    handleNodeClick(id);
-  }, [handleNodeClick]);
+  // Search result picked: auto-expand collapsed ancestors, zoom to the node, and open its inspector
+  const focusNode = useCallback(
+    (id: string) => {
+      const ancestors: string[] = [];
+      let cur = hierarchyMeta.parentOf[id];
+      const guard = new Set<string>();
+      while (cur && !guard.has(cur)) {
+        guard.add(cur);
+        ancestors.push(cur);
+        cur = hierarchyMeta.parentOf[cur];
+      }
+      const hadCollapsed = ancestors.some((a) => collapsedIds.has(a));
+      if (hadCollapsed) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          ancestors.forEach((a) => next.delete(a));
+          return next;
+        });
+        setManualPositions({});
+      }
+      const triggerFocus = () => {
+        focusCounterRef.current += 1;
+        setFocusRequest({ nodeId: id, nonce: focusCounterRef.current });
+      };
+      if (hadCollapsed) {
+        setTimeout(triggerFocus, 35);
+      } else {
+        triggerFocus();
+      }
+      handleNodeClick(id);
+    },
+    [handleNodeClick, hierarchyMeta, collapsedIds]
+  );
 
   if (loading) {
     return (
@@ -519,16 +889,38 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           <ArchitectureCanvas
             nodes={renderedNodes}
             edges={edges}
-            folderRegions={folderRegions}
+            folderRegions={visibleGraph.folderRegions}
             selectedNodeId={selectedNodeId}
             focusRequest={focusRequest}
+            fitViewNonce={fitViewNonce}
             hasRightDrawer={Boolean(selectedNodeId)}
             onNodeClick={handleNodeClick}
             onPaneClick={() => { setSelectedNodeId(null); setImpactReport(null); }}
+            onToggleCollapse={handleToggleCollapse}
             onNodePositionChange={handleNodePositionChange}
           />
 
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-gray-950/90 border border-gray-800 rounded-full px-3 py-1.5 text-xs">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-gray-950/90 border border-gray-800 rounded-full px-3 py-1.5 text-xs shadow-lg backdrop-blur-md">
+            <div className="flex items-center gap-0.5 bg-gray-900/90 border border-gray-800 rounded-full p-0.5" title="Hierarchy detail level">
+              {([
+                ['folders', 'Folders'],
+                ['files', 'Files'],
+                ['all', 'All'],
+              ] as const).map(([lvl, label]) => (
+                <button
+                  key={lvl}
+                  onClick={() => handleSelectViewLevel(lvl)}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium transition ${
+                    viewLevel === lvl
+                      ? 'bg-indigo-500/30 text-indigo-100 border border-indigo-400/50'
+                      : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="h-3.5 w-px bg-gray-800" />
             {([
               ['containment', 'Structure'],
               ['call', 'Calls'],
@@ -571,7 +963,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                 <X size={12} /> Clear impact
               </button>
             )}
-            <span className="text-gray-500 pl-1 hidden md:inline">Click a node to see its links</span>
+            <span className="text-gray-500 pl-1 hidden 2xl:inline">Hover to trace · Click + to expand</span>
           </div>
         </div>
 

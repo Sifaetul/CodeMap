@@ -22,14 +22,18 @@ export type CanvasNode = {
     filesCount?: number;
     entitiesCount?: number;
     foldersCount?: number;
+    hasChildren?: boolean;
+    isCollapsed?: boolean;
+    hiddenCount?: number;
     [key: string]: unknown;
   };
 };
 
 export type EdgeRouteHint = {
+  mode?: 'bus' | 'spine';
   spineX?: number;
-  rowBusY: number;
-  parentBusY: number;
+  rowBusY?: number;
+  parentBusY?: number;
 };
 
 export type FolderRegion = {
@@ -65,9 +69,11 @@ type Props = {
   folderRegions?: FolderRegion[];
   selectedNodeId: string | null;
   focusRequest: { nodeId: string; nonce: number } | null;
+  fitViewNonce?: number;
   hasRightDrawer?: boolean;
   onNodeClick: (nodeId: string) => void;
   onPaneClick: () => void;
+  onToggleCollapse?: (nodeId: string) => void;
   onNodePositionChange?: (nodeId: string, pos: { x: number; y: number }) => void;
 };
 
@@ -143,6 +149,61 @@ function drawRoundedPolyline(ctx: CanvasRenderingContext2D, pts: [number, number
   ctx.lineTo(last[0], last[1]);
 }
 
+function getEdgeAnchors(
+  sNode: CanvasNode,
+  tNode: CanvasNode,
+  edge: CanvasEdge,
+  defaultW: number,
+  defaultH: number
+): { sx: number; sy: number; tx: number; ty: number } {
+  const sw = sNode.width ?? defaultW;
+  const sh = sNode.height ?? defaultH;
+  const tw = tNode.width ?? defaultW;
+  const th = tNode.height ?? defaultH;
+  if (edge.type === 'containment' && edge.route?.mode === 'spine') {
+    const useParentCenter = typeof edge.route.parentBusY === 'number';
+    return {
+      sx: useParentCenter
+        ? sNode.position.x + sw / 2
+        : typeof edge.route.spineX === 'number'
+          ? edge.route.spineX
+          : sNode.position.x + 16,
+      sy: sNode.position.y + sh,
+      tx: tNode.position.x,
+      ty: tNode.position.y + th / 2,
+    };
+  }
+  return {
+    sx: sNode.position.x + sw / 2,
+    sy: sNode.position.y + sh,
+    tx: tNode.position.x + tw / 2,
+    ty: tNode.position.y,
+  };
+}
+
+function getCollapsePillRect(
+  nx: number,
+  ny: number,
+  nw: number,
+  nh: number,
+  data: CanvasNode['data'],
+  zoom: number
+): { x: number; y: number; w: number; h: number; label: string } | null {
+  if (data.isRoot || !data.hasChildren || zoom < 0.18) return null;
+  const countText = typeof data.hiddenCount === 'number' && data.hiddenCount > 0 ? String(data.hiddenCount) : '';
+  const label = data.isCollapsed ? (countText ? `+${countText}` : '+') : '−';
+  const scale = zoom < 0.36 ? Math.min(1.55, 0.38 / zoom) : 1;
+  const h = Math.min(nh - 12, 19 * scale);
+  const w = Math.max(24 * scale, (14 + label.length * 6.6) * scale);
+  return {
+    x: nx + nw - w - 8,
+    y: ny + nh - h - 7,
+    w,
+    h,
+    label,
+  };
+}
+
 function buildContainmentPoints(
   sx: number,
   sy: number,
@@ -150,10 +211,31 @@ function buildContainmentPoints(
   ty: number,
   route?: EdgeRouteHint
 ): [number, number][] {
+  if (route?.mode === 'spine') {
+    if (typeof route.parentBusY === 'number' && typeof route.spineX === 'number') {
+      return [
+        [sx, sy],
+        [sx, route.parentBusY],
+        [route.spineX, route.parentBusY],
+        [route.spineX, ty],
+        [tx, ty],
+      ];
+    }
+    return [
+      [sx, sy],
+      [sx, ty],
+      [tx, ty],
+    ];
+  }
   if (Math.abs(sx - tx) < 2 && (!route || route.spineX === undefined)) {
     return [[sx, sy], [tx, ty]];
   }
-  if (route && typeof route.spineX === 'number') {
+  if (
+    route &&
+    typeof route.spineX === 'number' &&
+    typeof route.parentBusY === 'number' &&
+    typeof route.rowBusY === 'number'
+  ) {
     return [
       [sx, sy],
       [sx, route.parentBusY],
@@ -163,7 +245,7 @@ function buildContainmentPoints(
       [tx, ty],
     ];
   }
-  const busY = route ? route.rowBusY : (sy + ty) / 2;
+  const busY = route && typeof route.rowBusY === 'number' ? route.rowBusY : (sy + ty) / 2;
   return [
     [sx, sy],
     [sx, busY],
@@ -308,9 +390,11 @@ export default function ArchitectureCanvas({
   folderRegions = [],
   selectedNodeId,
   focusRequest,
+  fitViewNonce = 0,
   hasRightDrawer = false,
   onNodeClick,
   onPaneClick,
+  onToggleCollapse,
   onNodePositionChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -345,9 +429,11 @@ export default function ArchitectureCanvas({
 
   const onNodeClickRef = useRef(onNodeClick);
   const onPaneClickRef = useRef(onPaneClick);
+  const onToggleCollapseRef = useRef(onToggleCollapse);
   const onPosChangeRef = useRef(onNodePositionChange);
   onNodeClickRef.current = onNodeClick;
   onPaneClickRef.current = onPaneClick;
+  onToggleCollapseRef.current = onToggleCollapse;
   onPosChangeRef.current = onNodePositionChange;
 
   selectedRef.current = selectedNodeId;
@@ -404,6 +490,12 @@ export default function ArchitectureCanvas({
     scheduleFrameRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes]);
+
+  useEffect(() => {
+    if (!fitViewNonce) return;
+    computeFitCamera(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitViewNonce]);
 
   useEffect(() => {
     edgesRef.current = edges;
@@ -638,28 +730,30 @@ export default function ArchitectureCanvas({
       }[] = [];
 
       const hovEdgeId = hoveredEdgeIdRef.current;
+      const hovId = hoveredIdRef.current;
+      const hoverNeighborIds = new Set<string>();
 
       for (const e of allEdges) {
         const sNode = nodeMap.get(e.source);
         const tNode = nodeMap.get(e.target);
         if (!sNode || !tNode) continue;
-        const sw = sNode.width ?? DEFAULT_W;
-        const sh = sNode.height ?? DEFAULT_H;
-        const tw = tNode.width ?? DEFAULT_W;
-        const sx = sNode.position.x + sw / 2;
-        const sy = sNode.position.y + sh;
-        const tx = tNode.position.x + tw / 2;
-        const ty = tNode.position.y;
+        const { sx, sy, tx, ty } = getEdgeAnchors(sNode, tNode, e, DEFAULT_W, DEFAULT_H);
+        const touchesHover = hovId !== null && (e.source === hovId || e.target === hovId);
+        if (touchesHover) {
+          if (e.source !== hovId) hoverNeighborIds.add(e.source);
+          if (e.target !== hovId) hoverNeighborIds.add(e.target);
+        }
+
         const minEx = Math.min(sx, tx, e.route?.spineX ?? sx);
-        const maxEx = Math.max(sx, tx);
+        const maxEx = Math.max(sx, tx, e.route?.spineX ?? sx);
         const minEy = Math.min(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy);
-        const maxEy = Math.max(sy, ty);
+        const maxEy = Math.max(sy, ty, e.route?.parentBusY ?? sy, e.route?.rowBusY ?? sy);
 
         if (maxEx < visMinX || minEx > visMaxX || maxEy < visMinY || minEy > visMaxY) {
           continue;
         }
 
-        if (e.highlighted || e.id === hovEdgeId) {
+        if (e.highlighted || e.id === hovEdgeId || touchesHover) {
           const sColor =
             e.color === '#fb7185'
               ? '#fb7185'
@@ -871,10 +965,30 @@ export default function ArchitectureCanvas({
 
       // Nodes with semantic zoom Level-of-Detail (LOD) & jewel glass card design
       const selId = selectedRef.current;
-      const hovId = hoveredIdRef.current;
       const lod = zoom < 0.18 ? 0 : zoom < 0.36 ? 1 : 2;
       const invLine = Math.max(1, invZ);
       const landmarkPills: { x: number; y: number; text: string; color: string }[] = [];
+
+      const drawCollapsePill = (
+        pill: { x: number; y: number; w: number; h: number; label: string },
+        collapsed: boolean,
+        accent: string,
+        pillBg: string
+      ) => {
+        drawRoundRectPath(ctx, pill.x, pill.y, pill.w, pill.h, pill.h / 2);
+        ctx.fillStyle = collapsed ? pillBg : 'rgba(15, 23, 42, 0.9)';
+        ctx.fill();
+        ctx.lineWidth = collapsed ? 1.25 : 1;
+        ctx.strokeStyle = collapsed ? accent : 'rgba(148, 163, 184, 0.5)';
+        ctx.stroke();
+        const fontPx = Math.max(10, Math.min(15, pill.h * 0.56));
+        ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillStyle = collapsed ? '#ffffff' : '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pill.label, pill.x + pill.w / 2, pill.y + pill.h / 2 + 0.5);
+        ctx.textAlign = 'left';
+      };
 
       for (const n of nodesRef.current) {
         const nx = n.position.x;
@@ -890,6 +1004,7 @@ export default function ArchitectureCanvas({
         const palette = TYPE_STYLES[data.type] || TYPE_STYLES.function;
         const isSelected = n.id === selId;
         const isHovered = n.id === hovId;
+        const isHoverNeighbor = hoverNeighborIds.has(n.id);
         const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
@@ -915,8 +1030,13 @@ export default function ArchitectureCanvas({
           auraWidth = 6;
         } else if (isHovered) {
           borderColor = '#ffffff';
-          borderW = 1.8;
-          auraColor = 'rgba(255, 255, 255, 0.22)';
+          borderW = 2;
+          auraColor = 'rgba(255, 255, 255, 0.28)';
+          auraWidth = 5;
+        } else if (isHoverNeighbor) {
+          borderColor = '#38bdf8';
+          borderW = 1.9;
+          auraColor = 'rgba(56, 189, 248, 0.3)';
           auraWidth = 4.5;
         } else if (data.showHealth && data.type !== 'folder' && data.type !== 'file') {
           if (instability >= 0.7) {
@@ -1098,6 +1218,8 @@ export default function ArchitectureCanvas({
         ctx.fillStyle = palette.c2;
         ctx.fill();
 
+        const collapsePill = getCollapsePillRect(nx, ny, nw, nh, data, zoom);
+
         if (lod === 1) {
           // Light/medium zoom: styled glow dot + crisp screen-readable typography
           ctx.beginPath();
@@ -1108,7 +1230,12 @@ export default function ArchitectureCanvas({
           ctx.font = `600 ${fontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
           ctx.fillStyle = '#f8fafc';
           ctx.textBaseline = 'middle';
-          ctx.fillText(fitText(ctx, data.name || '', nw - 40), nx + 33, ny + nh / 2);
+          const textLimit = nw - 40 - (collapsePill ? collapsePill.w + 10 : 0);
+          ctx.fillText(fitText(ctx, data.name || '', Math.max(40, textLimit)), nx + 33, ny + nh / 2);
+
+          if (collapsePill) {
+            drawCollapsePill(collapsePill, Boolean(data.isCollapsed), palette.c2, palette.pillBg);
+          }
 
           ctx.fillStyle = '#080d22';
           ctx.strokeStyle = palette.c2;
@@ -1157,7 +1284,12 @@ export default function ArchitectureCanvas({
         ctx.font = `600 ${nameFontPx}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
         ctx.fillStyle = '#ffffff';
         ctx.textBaseline = 'top';
-        ctx.fillText(fitText(ctx, data.name || '', nw - 80), nx + 60, ny + 32);
+        const lod2TextLimit = nw - 80 - (collapsePill ? collapsePill.w + 8 : 0);
+        ctx.fillText(fitText(ctx, data.name || '', Math.max(48, lod2TextLimit)), nx + 60, ny + 32);
+
+        if (collapsePill) {
+          drawCollapsePill(collapsePill, Boolean(data.isCollapsed), palette.c2, palette.pillBg);
+        }
 
         // Right corner chip: Impact Hop / Health PR / Ca·Ce connections / Live Pulse Dot
         const ca = typeof data.ca === 'number' ? data.ca : 0;
@@ -1338,14 +1470,11 @@ export default function ArchitectureCanvas({
         const sNode = map.get(e.source);
         const tNode = map.get(e.target);
         if (!sNode || !tNode) continue;
-        const x1 = sNode.position.x + (sNode.width ?? DEFAULT_W) / 2;
-        const y1 = sNode.position.y + (sNode.height ?? DEFAULT_H);
-        const x2 = tNode.position.x + (tNode.width ?? DEFAULT_W) / 2;
-        const y2 = tNode.position.y;
+        const { sx: x1, sy: y1, tx: x2, ty: y2 } = getEdgeAnchors(sNode, tNode, e, DEFAULT_W, DEFAULT_H);
         const minEx = Math.min(x1, x2, e.route?.spineX ?? x1);
-        const maxEx = Math.max(x1, x2);
+        const maxEx = Math.max(x1, x2, e.route?.spineX ?? x1);
         const minEy = Math.min(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1);
-        const maxEy = Math.max(y1, y2);
+        const maxEy = Math.max(y1, y2, e.route?.parentBusY ?? y1, e.route?.rowBusY ?? y1);
         if (wx < minEx - thresh || wx > maxEx + thresh || wy < minEy - thresh || wy > maxEy + thresh) {
           continue;
         }
@@ -1482,10 +1611,37 @@ export default function ArchitectureCanvas({
       draggingMode = 'none';
       dragNode = null;
 
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
       const totalDist = Math.hypot(e.clientX - startClientX, e.clientY - startClientY);
       if (mode === 'node' && targetNode) {
         if (totalDist <= 4) {
-          onNodeClickRef.current(targetNode.id);
+          const cam = camRef.current;
+          const wx = (sx - cam.x) / cam.zoom;
+          const wy = (sy - cam.y) / cam.zoom;
+          const nw = targetNode.width ?? DEFAULT_W;
+          const nh = targetNode.height ?? DEFAULT_H;
+          const pill = getCollapsePillRect(
+            targetNode.position.x,
+            targetNode.position.y,
+            nw,
+            nh,
+            targetNode.data,
+            cam.zoom
+          );
+          if (
+            pill &&
+            onToggleCollapseRef.current &&
+            wx >= pill.x - 6 &&
+            wx <= pill.x + pill.w + 6 &&
+            wy >= pill.y - 6 &&
+            wy <= pill.y + pill.h + 6
+          ) {
+            onToggleCollapseRef.current(targetNode.id);
+          } else {
+            onNodeClickRef.current(targetNode.id);
+          }
         } else {
           onPosChangeRef.current?.(targetNode.id, { ...targetNode.position });
         }
@@ -1493,8 +1649,7 @@ export default function ArchitectureCanvas({
         onPaneClickRef.current();
       }
 
-      const rect = canvas.getBoundingClientRect();
-      const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+      const hit = hitTest(sx, sy);
       setCursorStyle(hit ? 'pointer' : 'grab');
     };
 
