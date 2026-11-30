@@ -49,23 +49,33 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
   const ignoreJobId = useRef<string | null>(null);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const stopPolling = useCallback(() => {
+    if (pollTimer.current) clearInterval(pollTimer.current);
+    pollTimer.current = null;
+  }, []);
+
   const fetchLatestJob = useCallback(async (): Promise<Job | null> => {
     const token = localStorage.getItem('token');
+    if (!token) {
+      stopPolling();
+      return null;
+    }
     try {
       const res = await fetch(`${API}/api/analysis/projects/${params.id}/latest-job`, {
         headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store'
       });
+      if (res.status === 401) {
+        stopPolling();
+        try { localStorage.removeItem('token'); } catch { /* ignore */ }
+        router.replace('/login');
+        return null;
+      }
       if (!res.ok) return null;
       return await res.json();
     } catch {
       return null;
     }
-  }, [params.id]);
-
-  const stopPolling = useCallback(() => {
-    if (pollTimer.current) clearInterval(pollTimer.current);
-    pollTimer.current = null;
-  }, []);
+  }, [params.id, router, stopPolling]);
 
   // Poll the latest job once a second until it finishes. Jobs older than the
   // current import (ignoreJobId) are skipped so a previous result never flashes up.
