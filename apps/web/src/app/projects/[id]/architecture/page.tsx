@@ -409,6 +409,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | 'file' | 'class' | 'function'>('all');
   const focusCounterRef = useRef(0);
+  const activeEntityNodeRef = useRef<string | null>(null);
   const collapsedRef = useRef(collapsedIds);
   collapsedRef.current = collapsedIds;
 
@@ -909,6 +910,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   }, [allEdges, showLayers, selectedNodeId, impactReport, visibleGraph, hierarchyMeta]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
+    activeEntityNodeRef.current = nodeId;
     setSelectedNodeId(nodeId);
     setEntityDetails(null);
     setActiveTab('overview');
@@ -916,38 +918,68 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       setImpactReport(null);
     }
 
+    const targetNode = rawNodes.find((n) => n.id === nodeId);
+    const childIds = new Set(hierarchyMeta.childrenOf[nodeId] || []);
+    const localChildren = rawNodes
+      .filter((n) => childIds.has(n.id))
+      .map((n) => ({ id: n.id, name: n.data.name, type: n.data.type }));
+
     if (nodeId === 'project-root' || nodeId === 'folder-__root_files__') {
-      const targetNode = rawNodes.find((n) => n.id === nodeId);
-      const childIds = new Set(hierarchyMeta.childrenOf[nodeId] || []);
-      const topChildren = rawNodes
-        .filter((n) => childIds.has(n.id))
-        .map((n) => ({ id: n.id, name: n.data.name, type: n.data.type }));
       const isRoot = nodeId === 'project-root';
       setEntityDetails({
         name: targetNode?.data?.name || (isRoot ? 'Repository Root' : 'Root files'),
         type: isRoot ? 'repository' : 'folder',
         file_path: isRoot ? '/' : '(repository root)',
         start_line: 1,
-        end_line: isRoot ? targetNode?.data?.filesCount || 1 : topChildren.length || 1,
+        end_line: isRoot ? targetNode?.data?.filesCount || 1 : localChildren.length || 1,
         callers: [],
-        callees: topChildren,
+        callees: localChildren,
         source_code: isRoot
           ? `// Repository overview: ${targetNode?.data?.filesCount ?? 0} files, ${targetNode?.data?.foldersCount ?? 0} folders, ${targetNode?.data?.entitiesCount ?? 0} entities.`
-          : `// Top-level repository files (${topChildren.length} items): click any child below or toggle + to expand.`,
+          : `// Top-level repository files (${localChildren.length} items): click any child below or toggle + to expand.`,
       });
       return;
     }
+
+    const applyFallbackDetails = () => {
+      if (activeEntityNodeRef.current !== nodeId) return;
+      const isFolder = nodeId.startsWith('folder-');
+      const folderPath = isFolder
+        ? nodeId.slice('folder-'.length)
+        : String(targetNode?.data?.full_path || nodeId);
+      const fallbackName = String(
+        targetNode?.data?.name || (isFolder ? folderPath.split('/').pop() || folderPath : nodeId)
+      );
+      setEntityDetails({
+        id: nodeId,
+        name: fallbackName,
+        type: targetNode?.data?.type || (isFolder ? 'folder' : 'entity'),
+        file_path: folderPath,
+        start_line: 1,
+        end_line: Math.max(localChildren.length, 1),
+        callers: [],
+        callees: localChildren,
+        source_code: isFolder
+          ? `# Directory: ${folderPath}\n# Contains ${localChildren.length} item(s):\n` +
+            localChildren.map((c) => `#  - ${c.name} (${c.type})`).join('\n')
+          : '// Source code details unavailable right now.',
+      });
+    };
 
     const token = localStorage.getItem('token');
     try {
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/entities/${nodeId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      if (activeEntityNodeRef.current !== nodeId) return;
       if (res.ok) {
         setEntityDetails(await res.json());
+      } else {
+        applyFallbackDetails();
       }
     } catch(e) {
       console.error(e);
+      applyFallbackDetails();
     }
   }, [params.id, impactReport, rawNodes, hierarchyMeta]);
 
@@ -1437,7 +1469,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           </div>
                           <div className="flex items-center gap-3 text-sm text-gray-400 mt-3">
                             <Code size={16} className="text-gray-500" />
-                            <span>Lines: <span className="text-white font-mono">{entityDetails.start_line}</span> to <span className="text-white font-mono">{entityDetails.end_line}</span></span>
+                            <span>
+                              {entityDetails.type === 'folder' || entityDetails.type === 'repository'
+                                ? <>Items: <span className="text-white font-mono">{entityDetails.end_line ?? entityDetails.callees?.length ?? 0}</span></>
+                                : <>Lines: <span className="text-white font-mono">{entityDetails.start_line ?? '—'}</span> to <span className="text-white font-mono">{entityDetails.end_line ?? '—'}</span></>}
+                            </span>
                           </div>
                           <div className="flex items-center gap-3 text-sm text-gray-400 mt-3">
                             <GitMerge size={16} className="text-gray-500" />
@@ -1526,9 +1562,17 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           </h4>
                           <div className="space-y-4">
                             <div className="bg-gradient-to-r from-[#7cc4f5]/10 to-transparent p-4 rounded-xl border border-white/10 border-l-2 border-l-[#7cc4f5] hover:bg-[#7cc4f5]/15 transition-colors">
-                              <span className="text-[10px] font-bold text-[#7cc4f5] uppercase block mb-2 tracking-wider">Calls</span>
+                              <span className="text-[10px] font-bold text-[#7cc4f5] uppercase block mb-2 tracking-wider">
+                                {entityDetails.type === 'folder' || entityDetails.type === 'repository' ? 'Contains' : 'Calls'}
+                              </span>
                               <ul className="text-sm space-y-2 text-gray-300">
-                                {entityDetails.callees.length === 0 ? <li className="text-gray-600 italic font-mono text-xs">No outgoing calls detected</li> :
+                                {entityDetails.callees.length === 0 ? (
+                                  <li className="text-gray-600 italic font-mono text-xs">
+                                    {entityDetails.type === 'folder' || entityDetails.type === 'repository'
+                                      ? 'No child files detected'
+                                      : 'No outgoing calls detected'}
+                                  </li>
+                                ) :
                                   entityDetails.callees.map((c: any) => (
                                     <li key={c.id}>
                                       <button

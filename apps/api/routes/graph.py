@@ -158,7 +158,7 @@ from packages.shared.utils.workspace import get_workspace_dir, is_within_directo
 def _is_safe_path(target_path: str, base_dir: str) -> bool:
     return is_within_directory(target_path, base_dir)
 
-@router.get("/{project_id}/entities/{entity_id}")
+@router.get("/{project_id}/entities/{entity_id:path}")
 def get_entity_details(
     project_id: UUID,
     entity_id: str,
@@ -172,29 +172,72 @@ def get_entity_details(
     # Get latest snapshot for project
     snapshot = db.query(RepositorySnapshot).join(Repository).filter(Repository.project_id == project.id).order_by(RepositorySnapshot.created_at.desc()).first()
 
-    # 1. Handle Folder nodes
+    # 1. Handle Project Root and Folder nodes (including nested paths with '/')
+    if entity_id == "project-root":
+        all_files = db.query(File).filter(File.snapshot_id == snapshot.id).order_by(File.path.asc()).all() if snapshot else []
+        top_items = [
+            {"id": f"file-{f.id}", "name": f.path, "type": "file"}
+            for f in all_files[:30]
+        ]
+        return {
+            "id": entity_id,
+            "name": project.name or "Repository Root",
+            "type": "repository",
+            "file_path": "/",
+            "start_line": 1,
+            "end_line": max(len(all_files), 1),
+            "source_code": f"# Repository: {project.name or 'CodeAtlas'}\n# Total files: {len(all_files)}\n" + "\n".join(f"#  - {f.path}" for f in all_files[:30]),
+            "callers": [],
+            "callees": top_items,
+        }
+
     if entity_id.startswith("folder-"):
-        folder_path = entity_id[len("folder-"):]
-        folder_name = folder_path.split("/")[-1] if "/" in folder_path else folder_path
-        
-        contained_files = []
+        folder_path = entity_id[len("folder-"):].strip("/")
+        is_root_group = folder_path == "__root_files__"
+        folder_name = "Root files" if is_root_group else (folder_path.split("/")[-1] if "/" in folder_path else folder_path)
+        display_path = "(repository root)" if is_root_group else folder_path
+
+        files_in_folder: List[File] = []
         if snapshot:
-            files_in_folder = db.query(File).filter(
-                File.snapshot_id == snapshot.id,
-                File.path.startswith(folder_path + "/")
-            ).all()
-            contained_files = [f.path for f in files_in_folder]
+            if is_root_group:
+                files_in_folder = (
+                    db.query(File)
+                    .filter(File.snapshot_id == snapshot.id, ~File.path.contains("/"))
+                    .order_by(File.path.asc())
+                    .all()
+                )
+            else:
+                files_in_folder = (
+                    db.query(File)
+                    .filter(File.snapshot_id == snapshot.id, File.path.startswith(folder_path + "/"))
+                    .order_by(File.path.asc())
+                    .all()
+                )
+
+        contained_files = [f.path for f in files_in_folder]
+        file_items = [
+            {
+                "id": f"file-{f.id}",
+                "name": f.path[len(folder_path) + 1 :] if (not is_root_group and f.path.startswith(folder_path + "/")) else f.path,
+                "type": "file",
+            }
+            for f in files_in_folder[:40]
+        ]
 
         return {
             "id": entity_id,
             "name": folder_name,
             "type": "folder",
-            "file_path": folder_path,
-            "start_line": None,
-            "end_line": None,
-            "source_code": f"# Directory: {folder_path}\n# Contains {len(contained_files)} files:\n" + "\n".join(f"#  - {p}" for p in contained_files[:20]),
+            "file_path": display_path,
+            "start_line": 1,
+            "end_line": max(len(contained_files), 1),
+            "source_code": (
+                f"# Directory: {display_path}\n"
+                f"# Contains {len(contained_files)} file(s):\n"
+                + ("\n".join(f"#  - {p}" for p in contained_files[:40]) if contained_files else "#  (no tracked files)")
+            ),
             "callers": [],
-            "callees": []
+            "callees": file_items,
         }
 
     # 2. Handle File nodes
@@ -294,7 +337,7 @@ def get_entity_details(
     }
 
 
-@router.post("/{project_id}/entities/{entity_id}/impact")
+@router.post("/{project_id}/entities/{entity_id:path}/impact")
 def simulate_entity_impact(
     project_id: UUID,
     entity_id: str,

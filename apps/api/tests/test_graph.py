@@ -97,6 +97,27 @@ def test_get_entity_details_with_folder_node(client, db):
     assert folder_data["type"] == "folder"
     assert folder_data["name"] == "src"
     assert "Directory: src" in folder_data["source_code"]
+    assert folder_data["start_line"] == 1
+    assert folder_data["end_line"] >= 1
+    assert any(c["name"] == "main.py" for c in folder_data["callees"])
+
+    # Nested multi-segment folder paths containing '/' must also resolve cleanly (not 404)
+    import uuid
+    from packages.shared.models import File
+    snap_uuid = db.query(File).filter(File.id == uuid.UUID(data["file1_id"])).first().snapshot_id
+    nested_file = File(snapshot_id=snap_uuid, path="apps/api/core/config.py", language="python")
+    db.add(nested_file)
+    db.commit()
+
+    nested_res = client.get(f"/api/projects/{project_id}/entities/folder-apps/api/core", headers=headers)
+    assert nested_res.status_code == 200
+    nested_data = nested_res.json()
+    assert nested_data["type"] == "folder"
+    assert nested_data["name"] == "core"
+    assert nested_data["file_path"] == "apps/api/core"
+    assert "apps/api/core/config.py" in nested_data["source_code"]
+    assert nested_data["callees"][0]["id"] == f"file-{nested_file.id}"
+    assert nested_data["callees"][0]["name"] == "config.py"
 
 def test_get_entity_details_with_file_node(client, db):
     data = setup_test_project_and_snapshot(client, db)
@@ -146,3 +167,7 @@ def test_simulate_entity_impact(client, db):
     # File-level impact simulation works too
     res_file = client.post(f"/api/projects/{project_id}/entities/file-{data['file1_id']}/impact", headers=headers)
     assert res_file.status_code == 200
+
+    # Folder-level impact simulation (including nested '/') works too
+    res_folder = client.post(f"/api/projects/{project_id}/entities/folder-src/impact", headers=headers)
+    assert res_folder.status_code == 200
