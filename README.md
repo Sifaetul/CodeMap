@@ -4,7 +4,15 @@ AI-powered software codebase archaeology and architecture intelligence platform.
 
 ## Live Deployment
 
-- **Hosting:** Render (`render.yaml` Blueprint) — live URL will be linked here once the Render deployment completes.
+Hosted on **Render**:
+
+| Service | Live URL |
+|---|---|
+| Web App (Frontend) | https://codemap-web.onrender.com |
+| API Docs (Swagger) | https://codemap-api-sy3z.onrender.com/docs |
+| API Health & Readiness | https://codemap-api-sy3z.onrender.com/health · https://codemap-api-sy3z.onrender.com/ready |
+
+*(Note: Free Render services sleep after inactivity, so the first cold-start request after idle may take ~30–60 seconds.)*
 
 ## Key Features
 

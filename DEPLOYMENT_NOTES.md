@@ -1,6 +1,14 @@
 # CodeMap: Render Deployment Notes
 
-Deployment configuration for running **CodeAtlas (`CodeMap`)** on **Render** using `render.yaml` (free tier compatible) as well as **Docker Compose** for local development.
+Deployment configuration for running **CodeAtlas (`CodeMap`)** on **Render** (`free` tier) as well as **Docker Compose** for local development.
+
+## Live Links
+| Service | URL |
+|---|---|
+| Web App (`codemap-web`) | https://codemap-web.onrender.com |
+| Backend API (`codemap-api`) | https://codemap-api-sy3z.onrender.com |
+| API Swagger Docs | https://codemap-api-sy3z.onrender.com/docs |
+| API Health / Ready | https://codemap-api-sy3z.onrender.com/health · https://codemap-api-sy3z.onrender.com/ready |
 
 ## Services & Architecture on Render
 
