@@ -1429,7 +1429,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: '100%', opacity: 0 }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="absolute right-0 top-0 w-1/3 h-full bg-gray-950/95 border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
+              className="absolute right-0 top-0 w-full sm:w-[400px] lg:w-1/3 max-w-full h-full bg-gray-950/95 border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
             >
               <div className="p-5 border-b border-gray-800/60 flex justify-between items-start">
                 <div>
@@ -1500,8 +1500,8 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                       <div className="space-y-6">
                         <div className="bg-gray-900/50 p-4 rounded-xl border border-gray-800/80 shadow-inner">
                           <div className="flex items-center gap-3 text-sm text-gray-300">
-                            <FileText size={16} className="text-gray-500" />
-                            <span className="font-mono bg-gray-950 px-2 py-1 rounded text-xs border border-gray-800 truncate" title={entityDetails.file_path}>
+                            <FileText size={16} className="text-gray-500 shrink-0" />
+                            <span className="font-mono bg-gray-950 px-2 py-1 rounded text-xs border border-gray-800 truncate min-w-0" title={entityDetails.file_path}>
                               {entityDetails.file_path}
                             </span>
                           </div>
@@ -1518,7 +1518,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                             <span>Type: <span className="text-white font-mono capitalize">{entityDetails.type}</span></span>
                           </div>
                           {selectedNodeData && typeof selectedNodeData.pagerank === 'number' && (
-                            <div className="mt-4 pt-3 border-t border-gray-800/80 grid grid-cols-4 gap-2 text-center">
+                            <div className="mt-4 pt-3 border-t border-gray-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                               <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">
                                 <div className="text-[10px] text-gray-500 uppercase">Score / PR</div>
                                 <div className="text-xs font-mono font-semibold text-amber-300 mt-0.5">{selectedNodeData.pagerank}</div>
@@ -1619,7 +1619,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                                       >
                                         <span className="flex items-center gap-2 flex-1 min-w-0">
                                           <span className="w-1.5 h-1.5 rounded-full bg-[#7cc4f5]/80 shrink-0"></span>
-                                          <span className="font-mono truncate">{c.name}</span>
+                                          <span className="font-mono break-all sm:truncate">{c.name}</span>
                                         </span>
                                         <span className="text-[10px] text-[#7cc4f5]/80 uppercase shrink-0">{c.type}</span>
                                       </button>
@@ -1642,7 +1642,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                                       >
                                         <span className="flex items-center gap-2 flex-1 min-w-0">
                                           <span className="w-1.5 h-1.5 rounded-full bg-[#b49cf5]/80 shrink-0"></span>
-                                          <span className="font-mono truncate">{c.name}</span>
+                                          <span className="font-mono break-all sm:truncate">{c.name}</span>
                                         </span>
                                         <span className="text-[10px] text-[#c4b2f7]/80 uppercase shrink-0">{c.type}</span>
                                       </button>
