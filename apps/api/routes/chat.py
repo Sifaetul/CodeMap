@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from uuid import UUID
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
+from datetime import datetime, timezone, timedelta
 import json
 import asyncio
 
@@ -40,6 +41,26 @@ def _get_or_create_session(db: Session, project: Project, user: User, snapshot_i
         db.refresh(session)
     return session
 
+def _load_recent_chat_context(db: Session, session_id: UUID) -> tuple[List[Dict[str, str]], Optional[str]]:
+    """Load last few turns and most recently resolved entity_id for follow-up context."""
+    all_recent = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.created_at.asc())
+        .all()
+    )
+    recent = all_recent[-8:]
+    fallback_entity_id: Optional[str] = None
+    for m in reversed(recent):
+        ev = m.evidence if isinstance(m.evidence, dict) else {}
+        cid = ev.get("context_entity_id")
+        if cid:
+            fallback_entity_id = str(cid)
+            break
+    history = [{"role": m.role, "content": m.content} for m in recent]
+    return history, fallback_entity_id
+
+
 @router.post("/{project_id}/chat")
 async def chat_with_architecture(
     project_id: UUID,
@@ -55,18 +76,22 @@ async def chat_with_architecture(
     if not snapshot:
         return {"reply": "No repository snapshot found for this project. Please import a repository first."}
 
-    # 1. Retrieve Architecture Context
+    session = _get_or_create_session(db, project, current_user, snapshot.id)
+    history, fallback_entity_id = _load_recent_chat_context(db, session.id)
+
+    # 1. Retrieve Architecture, AST, and Source-Code Context
     context = retrieve_architecture_context(
         db=db,
         snapshot_id=snapshot.id,
         query=request.message,
-        context_entity_id=request.context_entity_id
+        context_entity_id=request.context_entity_id,
+        fallback_entity_id=fallback_entity_id,
     )
 
     # 2. Build RAG Prompt
-    prompt = build_rag_prompt(request.message, context)
+    prompt = build_rag_prompt(request.message, context, history=history)
 
-    # 3. Generate response via Ollama or Intelligent Fallback
+    # 3. Generate response via Ollama/OpenAI or deterministic AST/graph synthesizer
     reply = ""
     is_ollama_online = await ollama_provider.is_available()
     if is_ollama_online:
@@ -78,19 +103,28 @@ async def chat_with_architecture(
         reply = synthesize_architecture_fallback(request.message, context)
 
     # 4. Persist in ChatSession and ChatMessage
-    session = _get_or_create_session(db, project, current_user, snapshot.id)
-    
+    resolved_entity_id = (
+        (context.get("focused_entity") or {}).get("resolved_id")
+        or request.context_entity_id
+    )
+    now_ts = datetime.now(timezone.utc)
     user_msg = ChatMessage(
         session_id=session.id,
         role="user",
         content=request.message,
-        evidence={"context_entity_id": request.context_entity_id}
+        evidence={"context_entity_id": resolved_entity_id},
+        created_at=now_ts,
     )
     assistant_msg = ChatMessage(
         session_id=session.id,
         role="assistant",
         content=reply,
-        evidence={"stats": context.get("stats"), "focused": context.get("focused_entity", {}).get("name") if context.get("focused_entity") else None}
+        evidence={
+            "stats": context.get("stats"),
+            "focused": context.get("focused_entity", {}).get("name") if context.get("focused_entity") else None,
+            "context_entity_id": resolved_entity_id,
+        },
+        created_at=now_ts + timedelta(microseconds=1),
     )
     db.add_all([user_msg, assistant_msg])
     db.commit()
@@ -100,6 +134,7 @@ async def chat_with_architecture(
         "session_id": str(session.id),
         "context": {
             "focused_entity": context.get("focused_entity", {}).get("name") if context.get("focused_entity") else None,
+            "resolved_entity_id": resolved_entity_id,
             "relevant_count": len(context.get("related_entities", []))
         }
     }
@@ -119,22 +154,30 @@ async def chat_stream_with_architecture(
     if not snapshot:
         raise HTTPException(status_code=400, detail="No snapshot found for this project")
 
+    session = _get_or_create_session(db, project, current_user, snapshot.id)
+    session_uuid = session.id
+    history, fallback_entity_id = _load_recent_chat_context(db, session_uuid)
+
     context = retrieve_architecture_context(
         db=db,
         snapshot_id=snapshot.id,
         query=request.message,
-        context_entity_id=request.context_entity_id
+        context_entity_id=request.context_entity_id,
+        fallback_entity_id=fallback_entity_id,
     )
-    prompt = build_rag_prompt(request.message, context)
-    session = _get_or_create_session(db, project, current_user, snapshot.id)
-    session_uuid = session.id
+    prompt = build_rag_prompt(request.message, context, history=history)
+    resolved_entity_id = (
+        (context.get("focused_entity") or {}).get("resolved_id")
+        or request.context_entity_id
+    )
 
     # Save user message
     user_msg = ChatMessage(
         session_id=session_uuid,
         role="user",
         content=request.message,
-        evidence={"context_entity_id": request.context_entity_id}
+        evidence={"context_entity_id": resolved_entity_id},
+        created_at=datetime.now(timezone.utc),
     )
     db.add(user_msg)
     db.commit()
@@ -145,17 +188,19 @@ async def chat_stream_with_architecture(
 
         if is_ollama_online:
             async for token in ollama_provider.stream_generate(prompt):
+                if token.startswith("AI Error:") and not collected_tokens:
+                    break
                 collected_tokens.append(token)
                 yield f"data: {json.dumps({'token': token})}\n\n"
-        else:
-            # Fallback simulated stream of tokens
+
+        if not collected_tokens:
             fallback_text = synthesize_architecture_fallback(request.message, context)
-            words = fallback_text.split(" ")
-            for i, word in enumerate(words):
-                token = word if i == 0 else " " + word
-                collected_tokens.append(token)
-                yield f"data: {json.dumps({'token': token})}\n\n"
-                await asyncio.sleep(0.01)
+            step = 18
+            for i in range(0, len(fallback_text), step):
+                chunk = fallback_text[i : i + step]
+                collected_tokens.append(chunk)
+                yield f"data: {json.dumps({'token': chunk})}\n\n"
+                await asyncio.sleep(0.008)
 
         full_reply = "".join(collected_tokens)
         yield f"data: {json.dumps({'done': True, 'full_reply': full_reply})}\n\n"
@@ -169,7 +214,8 @@ async def chat_stream_with_architecture(
                 session_id=session_uuid,
                 role="assistant",
                 content=full_reply,
-                evidence={"streamed": True}
+                evidence={"streamed": True, "context_entity_id": resolved_entity_id},
+                created_at=datetime.now(timezone.utc),
             )
             db_stream.add(assistant_msg)
             db_stream.commit()

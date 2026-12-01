@@ -22,12 +22,28 @@ def setup_chat_project_and_snapshot(client, db):
     db.add(snapshot)
     db.commit()
 
-    file1 = File(snapshot_id=snapshot.id, path="src/service.py", language="python", line_count=25)
+    file1 = File(
+        snapshot_id=snapshot.id,
+        path="src/service.py",
+        language="python",
+        line_count=25,
+        content=(
+            "class OrderService:\n"
+            "    \"\"\"Coordinates order lifecycle and validation.\"\"\"\n"
+            "    def process(self, order_id: str) -> bool:\n"
+            "        if not order_id:\n"
+            "            raise ValueError('missing order_id')\n"
+            "        return validateOrder(order_id)\n\n"
+            "def validateOrder(order_id: str) -> bool:\n"
+            "    \"\"\"Check order identifier format.\"\"\"\n"
+            "    return len(order_id) > 3\n"
+        ),
+    )
     db.add(file1)
     db.commit()
 
-    ent1 = CodeEntity(snapshot_id=snapshot.id, file_id=file1.id, name="OrderService", type="class", start_line=1, end_line=15)
-    ent2 = CodeEntity(snapshot_id=snapshot.id, file_id=file1.id, name="validateOrder", type="function", start_line=16, end_line=25)
+    ent1 = CodeEntity(snapshot_id=snapshot.id, file_id=file1.id, name="OrderService", type="class", start_line=1, end_line=6)
+    ent2 = CodeEntity(snapshot_id=snapshot.id, file_id=file1.id, name="validateOrder", type="function", start_line=8, end_line=10)
     db.add_all([ent1, ent2])
     db.commit()
 
@@ -39,6 +55,8 @@ def setup_chat_project_and_snapshot(client, db):
         "headers": headers,
         "project_id": project_id,
         "snapshot_id": snapshot.id,
+        "file1_id": f"file-{file1.id}",
+        "folder_id": "folder-src",
         "ent1_id": str(ent1.id),
         "ent2_id": str(ent2.id)
     }
@@ -114,3 +132,49 @@ def test_chat_stream_with_architecture(client, db):
     text = res.text
     assert "data: " in text
     assert '"done": true' in text or '"token":' in text
+
+
+def test_chat_explains_file_folder_and_named_source_code(client, db):
+    data = setup_chat_project_and_snapshot(client, db)
+    headers = data["headers"]
+    project_id = data["project_id"]
+
+    # 1. File node question + source code inspection
+    file_res = client.post(
+        f"/api/projects/{project_id}/chat",
+        headers=headers,
+        json={"message": "Explain this file source code", "context_entity_id": data["file1_id"]},
+    )
+    assert file_res.status_code == 200
+    file_reply = file_res.json()["reply"]
+    assert "src/service.py" in file_reply
+    assert "validateOrder" in file_reply
+    assert "def validateOrder" in file_reply
+
+    # 2. Folder node question
+    folder_res = client.post(
+        f"/api/projects/{project_id}/chat",
+        headers=headers,
+        json={"message": "What is inside this folder?", "context_entity_id": data["folder_id"]},
+    )
+    assert folder_res.status_code == 200
+    assert "src/service.py" in folder_res.json()["reply"]
+
+    # 3. Query naming a symbol directly WITHOUT context_entity_id + follow-up pronoun turn
+    named_res = client.post(
+        f"/api/projects/{project_id}/chat",
+        headers=headers,
+        json={"message": "Explain validateOrder source code"},
+    )
+    assert named_res.status_code == 200
+    named_data = named_res.json()
+    assert "validateOrder" in named_data["reply"]
+    assert "len(order_id) > 3" in named_data["reply"]
+
+    followup_res = client.post(
+        f"/api/projects/{project_id}/chat",
+        headers=headers,
+        json={"message": "Who calls it?"},
+    )
+    assert followup_res.status_code == 200
+    assert "OrderService" in followup_res.json()["reply"]

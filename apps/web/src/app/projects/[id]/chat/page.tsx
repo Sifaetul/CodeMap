@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ChevronRight, Send, Sparkles, Trash2 } from 'lucide-react';
+import ChatMarkdown from '@/components/ChatMarkdown';
 import { clearChatHistory, fetchChatHistory, streamProjectChat } from '@/lib/chatStream';
 
 type PageMsg = { role: 'user' | 'assistant'; content: string; sources?: string[] };
@@ -136,8 +137,12 @@ export default function ChatPage({ params }: { params: { id: string } }) {
             if (m.role === 'assistant' && m.content === '' && loading) return null;
             return (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`px-4 py-3 rounded-2xl max-w-[85%] text-sm leading-relaxed ${m.role === 'user' ? 'bg-indigo-600 text-white rounded-br-md' : 'bg-slate-100 text-slate-800 rounded-bl-md'}`}>
-                  <div className="whitespace-pre-wrap">{m.content}</div>
+                <div className={`px-4 py-3 rounded-2xl max-w-[88%] text-sm leading-relaxed ${m.role === 'user' ? 'bg-indigo-600 text-white rounded-br-md whitespace-pre-wrap' : 'bg-slate-100 text-slate-800 rounded-bl-md'}`}>
+                  {m.role === 'user' ? (
+                    <div>{m.content}</div>
+                  ) : (
+                    <ChatMarkdown text={m.content} variant="light" />
+                  )}
                   {m.sources && m.sources.length > 0 && (
                     <div className="mt-3 pt-3 border-t border-slate-200 text-xs text-slate-500">
                       <span className="font-semibold">Sources:</span> {m.sources.join(', ')}

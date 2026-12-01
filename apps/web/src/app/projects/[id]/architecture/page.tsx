@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2 } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -399,6 +399,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
   const [expandRequest, setExpandRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
+  const [aiPromptRequest, setAiPromptRequest] = useState<{ text: string; nonce: number } | null>(null);
   const [lastExpandedNodeId, setLastExpandedNodeId] = useState<string | null>(null);
   const [searchItems, setSearchItems] = useState<SearchItem[]>([]);
   const [entityDetails, setEntityDetails] = useState<any>(null);
@@ -1375,12 +1376,27 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                     {entityDetails ? entityDetails.name : 'Analyzing...'}
                   </h2>
                 </div>
-                <button 
-                  onClick={() => setSelectedNodeId(null)}
-                  className="text-gray-500 hover:text-white p-2 rounded-lg bg-gray-900 border border-gray-800 transition-colors hover:bg-gray-800"
-                >
-                  ✕
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      focusCounterRef.current += 1;
+                      setAiPromptRequest({
+                        text: `Explain ${selectedNodeData?.name || entityDetails?.name || 'this node'} and its source code in detail`,
+                        nonce: focusCounterRef.current,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 hover:bg-purple-500/30 transition"
+                    title="Ask CodeAtlas AI about this node and its code"
+                  >
+                    <Sparkles size={13} /> Ask AI
+                  </button>
+                  <button
+                    onClick={() => setSelectedNodeId(null)}
+                    className="text-gray-500 hover:text-white p-2 rounded-lg bg-gray-900 border border-gray-800 transition-colors hover:bg-gray-800"
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
               
               <div className="flex border-b border-gray-800">
@@ -1581,7 +1597,13 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           )}
         </AnimatePresence>
 
-        <ChatWidget projectId={params.id} contextEntityId={selectedNodeId} />
+        <ChatWidget
+          projectId={params.id}
+          contextEntityId={selectedNodeId}
+          contextEntityLabel={selectedNodeData?.name ?? entityDetails?.name ?? null}
+          contextEntityType={selectedNodeData?.type ?? entityDetails?.type ?? null}
+          externalPrompt={aiPromptRequest}
+        />
       </div>
 
 
