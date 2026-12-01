@@ -45,6 +45,7 @@ def setup_test_project_and_snapshot(client, db):
         "headers": headers,
         "project_id": project_id,
         "file1_id": str(file1.id),
+        "file2_id": str(file2.id),
         "ent1_id": str(ent1.id),
         "ent2_id": str(ent2.id),
     }
@@ -76,6 +77,7 @@ def test_get_entity_details_with_code_entity(client, db):
     headers = data["headers"]
     project_id = data["project_id"]
     ent1_id = data["ent1_id"]
+    ent2_id = data["ent2_id"]
 
     res = client.get(f"/api/projects/{project_id}/entities/{ent1_id}", headers=headers)
     assert res.status_code == 200
@@ -85,6 +87,12 @@ def test_get_entity_details_with_code_entity(client, db):
     assert entity_data["type"] == "function"
     assert len(entity_data["callees"]) == 1
     assert entity_data["callees"][0]["name"] == "helper"
+
+    # Incoming callers on target entity must include caller function
+    res2 = client.get(f"/api/projects/{project_id}/entities/{ent2_id}", headers=headers)
+    assert res2.status_code == 200
+    ent2_data = res2.json()
+    assert any(c["id"] == ent1_id and c["name"] == "main" for c in ent2_data["callers"])
 
 def test_get_entity_details_with_folder_node(client, db):
     data = setup_test_project_and_snapshot(client, db)
@@ -101,12 +109,15 @@ def test_get_entity_details_with_folder_node(client, db):
     assert folder_data["end_line"] >= 1
     assert any(c["name"] == "main.py" for c in folder_data["callees"])
 
-    # Nested multi-segment folder paths containing '/' must also resolve cleanly (not 404)
-    import uuid
-    from packages.shared.models import File
+    # Nested multi-segment folder paths containing '/' must resolve cleanly and surface external callers/importers
     snap_uuid = db.query(File).filter(File.id == uuid.UUID(data["file1_id"])).first().snapshot_id
     nested_file = File(snapshot_id=snap_uuid, path="apps/api/core/config.py", language="python")
     db.add(nested_file)
+    db.commit()
+    nested_mod = CodeEntity(snapshot_id=snap_uuid, file_id=nested_file.id, name="apps.api.core.config", type="module", start_line=1, end_line=5)
+    db.add(nested_mod)
+    db.commit()
+    db.add(Dependency(snapshot_id=snap_uuid, source_id=uuid.UUID(data["ent1_id"]), target_id=nested_mod.id, type="IMPORTS"))
     db.commit()
 
     nested_res = client.get(f"/api/projects/{project_id}/entities/folder-apps/api/core", headers=headers)
@@ -118,12 +129,14 @@ def test_get_entity_details_with_folder_node(client, db):
     assert "apps/api/core/config.py" in nested_data["source_code"]
     assert nested_data["callees"][0]["id"] == f"file-{nested_file.id}"
     assert nested_data["callees"][0]["name"] == "config.py"
+    assert any(c["id"] == f"file-{data['file1_id']}" and c["name"] == "main.py" for c in nested_data["callers"])
 
 def test_get_entity_details_with_file_node(client, db):
     data = setup_test_project_and_snapshot(client, db)
     headers = data["headers"]
     project_id = data["project_id"]
     file1_id = data["file1_id"]
+    file2_id = data["file2_id"]
 
     res = client.get(f"/api/projects/{project_id}/entities/file-{file1_id}", headers=headers)
     assert res.status_code == 200
@@ -131,6 +144,12 @@ def test_get_entity_details_with_file_node(client, db):
     assert file_data["type"] == "file"
     assert file_data["name"] == "main.py"
     assert len(file_data["callees"]) >= 1
+
+    # Target file node must report external callers/importers in Called by
+    res2 = client.get(f"/api/projects/{project_id}/entities/file-{file2_id}", headers=headers)
+    assert res2.status_code == 200
+    file2_data = res2.json()
+    assert any(c["name"] in ("main", "main.py") for c in file2_data["callers"])
 
 def test_entity_details_cross_project_isolation(client, db):
     data = setup_test_project_and_snapshot(client, db)

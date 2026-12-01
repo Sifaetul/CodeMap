@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from uuid import UUID
-from typing import List, Dict, Any
+import re
+from typing import List, Dict, Any, Set, Optional
 
 from packages.shared.models import Project, User, Repository, RepositorySnapshot, CodeEntity, CallRelationship, Dependency
 from apps.api.core.deps import get_db, get_current_user
@@ -158,6 +159,82 @@ from packages.shared.utils.workspace import get_workspace_dir, is_within_directo
 def _is_safe_path(target_path: str, base_dir: str) -> bool:
     return is_within_directory(target_path, base_dir)
 
+
+def _to_node_ref(ent: CodeEntity, file_map: Dict[UUID, File], dep_role: bool = False) -> Dict[str, str]:
+    """Map module entities to their visible file-* graph node so UI clicks focus smoothly."""
+    if ent.type == "module" and ent.file_id in file_map:
+        f = file_map[ent.file_id]
+        return {"id": f"file-{f.id}", "name": f.path.split("/")[-1], "type": "import" if dep_role else "file"}
+    if dep_role and ent.file_id in file_map:
+        f = file_map[ent.file_id]
+        return {"id": f"file-{f.id}", "name": f.path.split("/")[-1], "type": "import"}
+    return {"id": str(ent.id), "name": ent.name, "type": ent.type}
+
+
+def _collect_incoming_for_scope(
+    db: Session,
+    snapshot_id: UUID,
+    target_ent_ids: Set[UUID],
+    file_map: Dict[UUID, File],
+    limit: int = 50,
+) -> List[Dict[str, str]]:
+    """Collect external callers (CallRelationship) and importers (Dependency) targeting a file or folder."""
+    if not target_ent_ids:
+        return []
+
+    incoming_calls = (
+        db.query(CallRelationship)
+        .filter(
+            CallRelationship.snapshot_id == snapshot_id,
+            CallRelationship.callee_id.in_(target_ent_ids),
+            CallRelationship.caller_id.isnot(None),
+        )
+        .all()
+    )
+    incoming_deps = (
+        db.query(Dependency)
+        .filter(
+            Dependency.snapshot_id == snapshot_id,
+            Dependency.target_id.in_(target_ent_ids),
+            Dependency.source_id.isnot(None),
+        )
+        .all()
+    )
+
+    ext_caller_ids = [c.caller_id for c in incoming_calls if c.caller_id and c.caller_id not in target_ent_ids]
+    ext_dep_ids = [d.source_id for d in incoming_deps if d.source_id and d.source_id not in target_ent_ids]
+    needed_ids = set(ext_caller_ids) | set(ext_dep_ids)
+    if not needed_ids:
+        return []
+
+    ent_lookup = {e.id: e for e in db.query(CodeEntity).filter(CodeEntity.id.in_(needed_ids)).all()}
+    seen_ids: Set[str] = set()
+    results: List[Dict[str, str]] = []
+
+    for cid in ext_caller_ids:
+        ce = ent_lookup.get(cid)
+        if not ce:
+            continue
+        ref = _to_node_ref(ce, file_map, dep_role=False)
+        if ref["id"] not in seen_ids:
+            seen_ids.add(ref["id"])
+            results.append(ref)
+            if len(results) >= limit:
+                return results
+
+    for did in ext_dep_ids:
+        de = ent_lookup.get(did)
+        if not de:
+            continue
+        ref = _to_node_ref(de, file_map, dep_role=True)
+        if ref["id"] not in seen_ids:
+            seen_ids.add(ref["id"])
+            results.append(ref)
+            if len(results) >= limit:
+                return results
+
+    return results
+
 @router.get("/{project_id}/entities/{entity_id:path}")
 def get_entity_details(
     project_id: UUID,
@@ -224,6 +301,17 @@ def get_entity_details(
             for f in files_in_folder[:40]
         ]
 
+        folder_callers: List[Dict[str, str]] = []
+        if snapshot and files_in_folder:
+            snapshot_files = db.query(File).filter(File.snapshot_id == snapshot.id).all()
+            file_map = {f.id: f for f in snapshot_files}
+            folder_file_ids = [f.id for f in files_in_folder]
+            folder_ent_ids = {
+                row[0]
+                for row in db.query(CodeEntity.id).filter(CodeEntity.file_id.in_(folder_file_ids)).all()
+            }
+            folder_callers = _collect_incoming_for_scope(db, snapshot.id, folder_ent_ids, file_map)
+
         return {
             "id": entity_id,
             "name": folder_name,
@@ -236,7 +324,7 @@ def get_entity_details(
                 f"# Contains {len(contained_files)} file(s):\n"
                 + ("\n".join(f"#  - {p}" for p in contained_files[:40]) if contained_files else "#  (no tracked files)")
             ),
-            "callers": [],
+            "callers": folder_callers,
             "callees": file_items,
         }
 
@@ -269,6 +357,10 @@ def get_entity_details(
         
         # Entities inside this file
         file_entities = db.query(CodeEntity).filter(CodeEntity.file_id == file_obj.id).all()
+        file_ent_ids = {e.id for e in file_entities}
+        snapshot_files = db.query(File).filter(File.snapshot_id == file_obj.snapshot_id).all()
+        file_map = {f.id: f for f in snapshot_files}
+        file_callers = _collect_incoming_for_scope(db, file_obj.snapshot_id, file_ent_ids, file_map)
 
         return {
             "id": entity_id,
@@ -278,7 +370,7 @@ def get_entity_details(
             "start_line": 1,
             "end_line": len(source_code.splitlines()) if source_code else None,
             "source_code": source_code,
-            "callers": [],
+            "callers": file_callers,
             "callees": [{"id": str(e.id), "name": e.name, "type": e.type} for e in file_entities]
         }
 
@@ -314,7 +406,10 @@ def get_entity_details(
         except Exception:
             source_code = "# Unable to read source code snippet"
     
-    # Find callers and callees
+    snapshot_files = db.query(File).filter(File.snapshot_id == ent.snapshot_id).all()
+    file_map = {f.id: f for f in snapshot_files}
+
+    # Find direct resolved callers and callees
     callers = db.query(CallRelationship).filter(CallRelationship.callee_id == ent.id).all()
     callees = db.query(CallRelationship).filter(CallRelationship.caller_id == ent.id).all()
     
@@ -324,6 +419,119 @@ def get_entity_details(
     caller_entities = db.query(CodeEntity).filter(CodeEntity.id.in_(caller_ids)).all() if caller_ids else []
     callee_entities = db.query(CodeEntity).filter(CodeEntity.id.in_(callee_ids)).all() if callee_ids else []
 
+    seen_caller_ids: Set[str] = set()
+    caller_items: List[Dict[str, str]] = []
+    for ce in caller_entities:
+        ref = _to_node_ref(ce, file_map, dep_role=False)
+        if ref["id"] not in seen_caller_ids:
+            seen_caller_ids.add(ref["id"])
+            caller_items.append(ref)
+
+    seen_callee_ids: Set[str] = set()
+    callee_items: List[Dict[str, str]] = []
+    for ce in callee_entities:
+        ref = _to_node_ref(ce, file_map, dep_role=False)
+        if ref["id"] not in seen_callee_ids:
+            seen_callee_ids.add(ref["id"])
+            callee_items.append(ref)
+
+    # Also include file/module import dependents + importing files referencing this symbol
+    sibling_ent_ids = {
+        row[0]
+        for row in db.query(CodeEntity.id).filter(CodeEntity.file_id == ent.file_id).all()
+    } if ent.file_id else {ent.id}
+    if not sibling_ent_ids:
+        sibling_ent_ids = {ent.id}
+
+    dep_in = (
+        db.query(Dependency)
+        .filter(
+            Dependency.snapshot_id == ent.snapshot_id,
+            Dependency.target_id.in_(sibling_ent_ids),
+            Dependency.source_id.isnot(None),
+        )
+        .all()
+    )
+    importer_src_ids = [d.source_id for d in dep_in if d.source_id and d.source_id not in sibling_ent_ids]
+    importer_ents = db.query(CodeEntity).filter(CodeEntity.id.in_(importer_src_ids)).all() if importer_src_ids else []
+    importer_file_ids = {ie.file_id for ie in importer_ents if ie.file_id}
+
+    if ent.type == "module":
+        for ie in importer_ents:
+            ref = _to_node_ref(ie, file_map, dep_role=True)
+            if ref["id"] not in seen_caller_ids:
+                seen_caller_ids.add(ref["id"])
+                caller_items.append(ref)
+        dep_out = (
+            db.query(Dependency)
+            .filter(Dependency.snapshot_id == ent.snapshot_id, Dependency.source_id == ent.id, Dependency.target_id.isnot(None))
+            .all()
+        )
+        out_ids = [d.target_id for d in dep_out if d.target_id]
+        out_ents = db.query(CodeEntity).filter(CodeEntity.id.in_(out_ids)).all() if out_ids else []
+        for oe in out_ents:
+            ref = _to_node_ref(oe, file_map, dep_role=True)
+            if ref["id"] not in seen_callee_ids:
+                seen_callee_ids.add(ref["id"])
+                callee_items.append(ref)
+    else:
+        # Match unresolved cross-file CallRelationship by callee_name in importing/same files or unique symbol
+        unresolved_rows = (
+            db.query(CallRelationship)
+            .filter(
+                CallRelationship.snapshot_id == ent.snapshot_id,
+                CallRelationship.callee_id.is_(None),
+                CallRelationship.callee_name == ent.name,
+                CallRelationship.caller_id.isnot(None),
+                CallRelationship.caller_id != ent.id,
+            )
+            .all()
+        )
+        if unresolved_rows:
+            u_caller_ids = {r.caller_id for r in unresolved_rows if r.caller_id}
+            u_callers = db.query(CodeEntity).filter(CodeEntity.id.in_(u_caller_ids)).all()
+            is_unique_symbol = (
+                len(ent.name) >= 4
+                and not ent.name.startswith("__")
+                and db.query(CodeEntity)
+                .filter(
+                    CodeEntity.snapshot_id == ent.snapshot_id,
+                    CodeEntity.name == ent.name,
+                    CodeEntity.type != "module",
+                )
+                .count()
+                == 1
+            )
+            for uc in u_callers:
+                if uc.file_id == ent.file_id or uc.file_id in importer_file_ids or is_unique_symbol:
+                    ref = _to_node_ref(uc, file_map, dep_role=False)
+                    if ref["id"] not in seen_caller_ids:
+                        seen_caller_ids.add(ref["id"])
+                        caller_items.append(ref)
+
+        # Match importing files that explicitly reference this symbol (e.g. Depends(get_db), db.query(Model))
+        if importer_file_ids and ent.name and len(ent.name) >= 2:
+            ws_dir = get_workspace_dir(str(ent.snapshot_id))
+            sym_re = re.compile(rf"\b{re.escape(ent.name)}\b")
+            for imp_fid in importer_file_ids:
+                imp_file = file_map.get(imp_fid)
+                if not imp_file:
+                    continue
+                node_key = f"file-{imp_file.id}"
+                if node_key in seen_caller_ids:
+                    continue
+                try:
+                    imp_text = read_snapshot_file(imp_file, ws_dir) or ""
+                except Exception:
+                    imp_text = ""
+                if imp_text and sym_re.search(imp_text):
+                    seen_caller_ids.add(node_key)
+                    caller_items.append({
+                        "id": node_key,
+                        "name": imp_file.path.split("/")[-1],
+                        "type": "import",
+                    })
+
     return {
         "id": str(ent.id),
         "name": ent.name,
@@ -332,8 +540,8 @@ def get_entity_details(
         "start_line": ent.start_line,
         "end_line": ent.end_line,
         "source_code": source_code,
-        "callers": [{"id": str(c.id), "name": c.name, "type": c.type} for c in caller_entities],
-        "callees": [{"id": str(c.id), "name": c.name, "type": c.type} for c in callee_entities]
+        "callers": caller_items[:50],
+        "callees": callee_items[:50],
     }
 
 

@@ -924,19 +924,52 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       .filter((n) => childIds.has(n.id))
       .map((n) => ({ id: n.id, name: n.data.name, type: n.data.type }));
 
-    if (nodeId === 'project-root' || nodeId === 'folder-__root_files__') {
-      const isRoot = nodeId === 'project-root';
+    const collectSubtree = (rootId: string): Set<string> => {
+      const ids = new Set<string>([rootId]);
+      const queue = [rootId];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const ch of hierarchyMeta.childrenOf[cur] || []) {
+          if (!ids.has(ch)) {
+            ids.add(ch);
+            queue.push(ch);
+          }
+        }
+      }
+      return ids;
+    };
+
+    const getLocalIncomingCallers = () => {
+      const subtree = collectSubtree(nodeId);
+      const nodeById = new Map(rawNodes.map((n) => [n.id, n]));
+      const seen = new Set<string>();
+      const callersOut: { id: string; name: string; type: string }[] = [];
+      for (const edge of allEdges) {
+        if (edge.type !== 'call' && edge.type !== 'dependency') continue;
+        if (!subtree.has(edge.target) || subtree.has(edge.source)) continue;
+        const srcNode = nodeById.get(edge.source);
+        if (!srcNode || seen.has(srcNode.id)) continue;
+        seen.add(srcNode.id);
+        callersOut.push({
+          id: srcNode.id,
+          name: String(srcNode.data?.name || srcNode.id),
+          type: edge.type === 'dependency' ? 'import' : String(srcNode.data?.type || 'entity'),
+        });
+        if (callersOut.length >= 50) break;
+      }
+      return callersOut;
+    };
+
+    if (nodeId === 'project-root') {
       setEntityDetails({
-        name: targetNode?.data?.name || (isRoot ? 'Repository Root' : 'Root files'),
-        type: isRoot ? 'repository' : 'folder',
-        file_path: isRoot ? '/' : '(repository root)',
+        name: targetNode?.data?.name || 'Repository Root',
+        type: 'repository',
+        file_path: '/',
         start_line: 1,
-        end_line: isRoot ? targetNode?.data?.filesCount || 1 : localChildren.length || 1,
+        end_line: targetNode?.data?.filesCount || 1,
         callers: [],
         callees: localChildren,
-        source_code: isRoot
-          ? `// Repository overview: ${targetNode?.data?.filesCount ?? 0} files, ${targetNode?.data?.foldersCount ?? 0} folders, ${targetNode?.data?.entitiesCount ?? 0} entities.`
-          : `// Top-level repository files (${localChildren.length} items): click any child below or toggle + to expand.`,
+        source_code: `// Repository overview: ${targetNode?.data?.filesCount ?? 0} files, ${targetNode?.data?.foldersCount ?? 0} folders, ${targetNode?.data?.entitiesCount ?? 0} entities.`,
       });
       return;
     }
@@ -957,7 +990,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
         file_path: folderPath,
         start_line: 1,
         end_line: Math.max(localChildren.length, 1),
-        callers: [],
+        callers: getLocalIncomingCallers(),
         callees: localChildren,
         source_code: isFolder
           ? `# Directory: ${folderPath}\n# Contains ${localChildren.length} item(s):\n` +
@@ -973,7 +1006,12 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       });
       if (activeEntityNodeRef.current !== nodeId) return;
       if (res.ok) {
-        setEntityDetails(await res.json());
+        const payload = await res.json();
+        const serverCallers = Array.isArray(payload.callers) ? payload.callers : [];
+        if (serverCallers.length === 0 && nodeId !== 'project-root') {
+          payload.callers = getLocalIncomingCallers();
+        }
+        setEntityDetails(payload);
       } else {
         applyFallbackDetails();
       }
@@ -981,7 +1019,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       console.error(e);
       applyFallbackDetails();
     }
-  }, [params.id, impactReport, rawNodes, hierarchyMeta]);
+  }, [params.id, impactReport, rawNodes, allEdges, hierarchyMeta]);
 
   const handleToggleCollapse = useCallback((nodeId: string) => {
     const wasCollapsed = collapsedRef.current.has(nodeId);
@@ -1579,11 +1617,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                                         onClick={() => focusNode(c.id)}
                                         className="w-full flex items-center justify-between gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[#7cc4f5]/15 transition"
                                       >
-                                        <span className="flex items-center gap-2 min-w-0">
+                                        <span className="flex items-center gap-2 flex-1 min-w-0">
                                           <span className="w-1.5 h-1.5 rounded-full bg-[#7cc4f5]/80 shrink-0"></span>
                                           <span className="font-mono truncate">{c.name}</span>
                                         </span>
-                                        <span className="text-[10px] text-[#7cc4f5]/80 uppercase">{c.type}</span>
+                                        <span className="text-[10px] text-[#7cc4f5]/80 uppercase shrink-0">{c.type}</span>
                                       </button>
                                     </li>
                                   ))
@@ -1602,11 +1640,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                                         onClick={() => focusNode(c.id)}
                                         className="w-full flex items-center justify-between gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[#b49cf5]/15 transition"
                                       >
-                                        <span className="flex items-center gap-2 min-w-0">
+                                        <span className="flex items-center gap-2 flex-1 min-w-0">
                                           <span className="w-1.5 h-1.5 rounded-full bg-[#b49cf5]/80 shrink-0"></span>
                                           <span className="font-mono truncate">{c.name}</span>
                                         </span>
-                                        <span className="text-[10px] text-[#c4b2f7]/80 uppercase">{c.type}</span>
+                                        <span className="text-[10px] text-[#c4b2f7]/80 uppercase shrink-0">{c.type}</span>
                                       </button>
                                     </li>
                                   ))
