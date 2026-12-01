@@ -19,9 +19,21 @@ settings = Settings()
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(title="CodeAtlas API")
 
+_cors_origins = [
+    o.strip().rstrip("/")
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    if o.strip()
+]
+_render_web_host = os.getenv("RENDER_WEB_HOST", "").strip().rstrip("/")
+if _render_web_host:
+    _render_origin = _render_web_host if _render_web_host.startswith("http") else f"https://{_render_web_host}"
+    if _render_origin not in _cors_origins:
+        _cors_origins.append(_render_origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()],
+    allow_origins=_cors_origins,
+    allow_origin_regex=os.getenv("CORS_ORIGIN_REGEX") or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

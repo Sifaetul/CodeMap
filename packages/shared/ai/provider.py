@@ -63,9 +63,16 @@ class OpenAICompatibleProvider:
     LLM_BASE_URL, LLM_API_KEY, LLM_MODEL."""
 
     def __init__(self):
-        self.base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-        self.api_key = os.getenv("LLM_API_KEY", "")
-        self.model = os.getenv("LLM_MODEL", "llama-3.1-8b-instant")
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        self.api_key = (
+            os.getenv("LLM_API_KEY", "").strip()
+            or os.getenv("OPENAI_API_KEY", "").strip()
+            or groq_key
+        )
+        default_base = "https://api.groq.com/openai/v1" if (groq_key and not os.getenv("OPENAI_API_KEY")) else "https://api.openai.com/v1"
+        default_model = "llama-3.1-8b-instant" if "groq.com" in os.getenv("LLM_BASE_URL", default_base) else "gpt-4o-mini"
+        self.base_url = os.getenv("LLM_BASE_URL", os.getenv("OPENAI_BASE_URL", default_base)).rstrip("/")
+        self.model = os.getenv("LLM_MODEL", os.getenv("OPENAI_MODEL", default_model))
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
@@ -117,8 +124,73 @@ class OpenAICompatibleProvider:
             yield f"AI Error: {str(e)}"
 
 
+class GeminiProvider:
+    """Google Gemini API provider via httpx REST/SSE (zero extra SDK dependencies)."""
+
+    def __init__(self):
+        self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        self.model = os.getenv("GEMINI_MODEL", "gemini-1.5-flash").strip() or "gemini-1.5-flash"
+
+    async def is_available(self) -> bool:
+        return bool(self.api_key)
+
+    async def generate(self, prompt: str) -> str:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:generateContent?key={self.api_key}"
+        )
+        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                res = await client.post(url, json=payload)
+                res.raise_for_status()
+                data = res.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    return "AI Error: Empty Gemini response"
+                parts = candidates[0].get("content", {}).get("parts", [])
+                return "".join(p.get("text", "") for p in parts) or ""
+        except Exception as e:
+            return f"AI Error: {str(e)}"
+
+    async def stream_generate(self, prompt: str) -> AsyncGenerator[str, None]:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:streamGenerateContent?alt=sse&key={self.api_key}"
+        )
+        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                async with client.stream("POST", url, json=payload) as response:
+                    if response.status_code != 200:
+                        yield f"AI Error: HTTP {response.status_code}"
+                        return
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(raw)
+                            parts = (chunk.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+                            for p in parts:
+                                token = p.get("text", "")
+                                if token:
+                                    yield token
+                        except Exception:
+                            continue
+        except Exception as e:
+            yield f"AI Error: {str(e)}"
+
+
 def get_llm_provider():
-    """LLM_PROVIDER=ollama (default, local docker) or openai (any OpenAI-compatible API)."""
-    if os.getenv("LLM_PROVIDER", "ollama").lower() in ("openai", "groq", "openai-compatible"):
+    """Selects Gemini, OpenAI-compatible (Groq/OpenAI), or local Ollama based on env config."""
+    provider = os.getenv("LLM_PROVIDER", "").strip().lower()
+    if provider == "gemini" or (not provider and os.getenv("GEMINI_API_KEY", "").strip()):
+        return GeminiProvider()
+    if provider in ("openai", "groq", "openai-compatible") or (
+        not provider and (os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or os.getenv("GROQ_API_KEY"))
+    ):
         return OpenAICompatibleProvider()
     return OllamaProvider()
