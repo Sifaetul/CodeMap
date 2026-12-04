@@ -17,6 +17,7 @@ from packages.shared.models import (
 from packages.shared.models.code_entity import File, CodeEntity
 from packages.shared.models.relationship import CallRelationship, Dependency
 from packages.shared.security_audit import run_security_audit
+from packages.shared.churn_analysis import build_churn_hotspots
 
 router = APIRouter()
 
@@ -249,3 +250,16 @@ def get_project_security_audit(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return run_security_audit(db, project)
+
+
+@router.get("/projects/{project_id}/churn")
+def get_project_churn_hotspots(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Git commit churn and complexity Bug Magnet hotspot ranking."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return build_churn_hotspots(db, project)

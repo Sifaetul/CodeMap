@@ -1,8 +1,10 @@
 from sqlalchemy.orm import Session
 from packages.shared.models import (
     AnalysisJob, File, CodeEntity, ClassEntity, FunctionEntity, Module,
-    Dependency, CallRelationship, AnalysisFinding, ApiEndpoint, DatabaseEntity
+    Dependency, CallRelationship, AnalysisFinding, ApiEndpoint, DatabaseEntity,
+    GitCommit, GitFileChange, RepositorySnapshot,
 )
+from packages.shared.utils.git import collect_git_churn
 from apps.analyzer.scanner import RepositoryScanner
 from apps.analyzer.discovery import discover_endpoints_and_models
 from apps.analyzer.parsers import get_parser_for_path, detect_language
@@ -465,6 +467,33 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
                 description=f"Entity '{ent.name}' ({ent.type}) has no incoming calls in codebase.",
                 confidence=0.85
             ))
+
+    # C. Git Commit History & File Churn (gracefully empty on ZIP uploads)
+    churn_info = collect_git_churn(workspace_dir)
+    if churn_info.get("head_commit"):
+        snap_obj = db.query(RepositorySnapshot).filter(RepositorySnapshot.id == parsed_snapshot_uuid).first()
+        if snap_obj:
+            snap_obj.commit_hash = churn_info["head_commit"]
+    for c_item in churn_info.get("commits", []):
+        gc = GitCommit(
+            snapshot_id=parsed_snapshot_uuid,
+            hash=c_item["hash"],
+            author=c_item.get("author"),
+            date=c_item.get("date"),
+            message=c_item.get("message"),
+        )
+        db.add(gc)
+        db.flush()
+        for ch in c_item.get("changes", []):
+            f_rec = file_records.get(ch["path"])
+            if f_rec:
+                db.add(GitFileChange(
+                    commit_id=gc.id,
+                    file_id=f_rec.id,
+                    status=ch.get("status", "MODIFIED"),
+                    additions=ch.get("additions", 0),
+                    deletions=ch.get("deletions", 0),
+                ))
 
     db.commit()
     

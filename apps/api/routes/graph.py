@@ -10,6 +10,7 @@ from packages.shared.models import (
 )
 from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from packages.shared.onboarding_tour import build_onboarding_tour
+from packages.shared.churn_analysis import build_github_blob_url, get_file_churn_metrics
 from apps.api.core.deps import get_db, get_current_user
 
 router = APIRouter()
@@ -256,6 +257,28 @@ def get_entity_details(
     return build_entity_details_payload(db, project, entity_id)
 
 
+def _entity_meta_extras(
+    db: Session,
+    snapshot: Optional[RepositorySnapshot],
+    file_obj: Optional[File],
+    start_line: Optional[int] = None,
+    end_line: Optional[int] = None,
+) -> Dict[str, Any]:
+    if not file_obj or not snapshot:
+        return {"github_url": None, "churn": None}
+    repo = db.query(Repository).filter(Repository.id == snapshot.repository_id).first()
+    github_url = build_github_blob_url(
+        repo.url if repo and repo.source_type == "github" else None,
+        snapshot.commit_hash,
+        file_obj.path,
+        start_line=start_line,
+        end_line=end_line,
+    )
+    churn_map = get_file_churn_metrics(db, snapshot.id)
+    ch = churn_map.get(file_obj.id)
+    return {"github_url": github_url, "churn": ch}
+
+
 def build_entity_details_payload(db: Session, project: Project, entity_id: str) -> Dict[str, Any]:
     """Assemble Overview, Source Code, callers, and callees for a graph node."""
     # Get latest snapshot for project
@@ -373,6 +396,8 @@ def build_entity_details_payload(db: Session, project: Project, entity_id: str) 
         snapshot_files = db.query(File).filter(File.snapshot_id == file_obj.snapshot_id).all()
         file_map = {f.id: f for f in snapshot_files}
         file_callers = _collect_incoming_for_scope(db, file_obj.snapshot_id, file_ent_ids, file_map)
+        end_ln = len(source_code.splitlines()) if source_code else None
+        extras = _entity_meta_extras(db, snapshot, file_obj, start_line=1, end_line=end_ln)
 
         return {
             "id": entity_id,
@@ -380,10 +405,11 @@ def build_entity_details_payload(db: Session, project: Project, entity_id: str) 
             "type": "file",
             "file_path": file_obj.path,
             "start_line": 1,
-            "end_line": len(source_code.splitlines()) if source_code else None,
+            "end_line": end_ln,
             "source_code": source_code,
             "callers": file_callers,
-            "callees": [{"id": str(e.id), "name": e.name, "type": e.type} for e in file_entities]
+            "callees": [{"id": str(e.id), "name": e.name, "type": e.type} for e in file_entities],
+            **extras,
         }
 
     # 3. Handle Code Entity UUID
@@ -544,6 +570,8 @@ def build_entity_details_payload(db: Session, project: Project, entity_id: str) 
                         "type": "import",
                     })
 
+    extras = _entity_meta_extras(db, snapshot, file_obj, start_line=ent.start_line, end_line=ent.end_line)
+
     return {
         "id": str(ent.id),
         "name": ent.name,
@@ -554,6 +582,7 @@ def build_entity_details_payload(db: Session, project: Project, entity_id: str) 
         "source_code": source_code,
         "callers": caller_items[:50],
         "callees": callee_items[:50],
+        **extras,
     }
 
 

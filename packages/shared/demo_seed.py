@@ -1,5 +1,5 @@
 """Idempotent built-in sample repository seeder for the Live Interactive Demo."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import threading
 import uuid
 from typing import Dict
@@ -16,6 +16,8 @@ from packages.shared.models import (
     DatabaseEntity,
     DatabaseReference,
     Dependency,
+    GitCommit,
+    GitFileChange,
     Project,
     Repository,
     RepositorySnapshot,
@@ -165,6 +167,44 @@ def test_login_flow():
 }
 
 
+def _ensure_demo_git_commits(db: Session, snapshot_id: uuid.UUID, file_rows: Dict[str, File] | None = None) -> None:
+    """Idempotently backfill demo GitCommit / GitFileChange records if missing on an older DB."""
+    if db.query(GitCommit).filter(GitCommit.snapshot_id == snapshot_id).count() > 0:
+        return
+    if file_rows is None:
+        files = db.query(File).filter(File.snapshot_id == snapshot_id).all()
+        file_rows = {f.path: f for f in files}
+    now_ts = datetime.now(timezone.utc)
+    demo_commits = [
+        ("c1001", "Maya Lin", 1, "Add payment discount tier validation", [("app/services/order_service.py", 24, 6), ("app/services/payment_service.py", 12, 3)]),
+        ("c1002", "Rafiq Ahmed", 3, "Enforce bearer auth dependency on order routes", [("app/api/orders.py", 18, 4), ("app/services/auth_service.py", 15, 2)]),
+        ("c1003", "Maya Lin", 6, "Handle edge cases in calculate_order_total", [("app/services/order_service.py", 14, 9), ("tests/test_orders.py", 10, 2)]),
+        ("c1004", "Alex Rivera", 9, "Write AuditEntry on order creation", [("app/services/order_service.py", 19, 3), ("app/models/order.py", 8, 1)]),
+        ("c1005", "Rafiq Ahmed", 12, "Initial commerce API & token helper", [("app/api/orders.py", 15, 0), ("app/utils/token_helper.py", 12, 0)]),
+    ]
+    for c_hash, author, days_ago, msg, changes in demo_commits:
+        gc = GitCommit(
+            snapshot_id=snapshot_id,
+            hash=c_hash,
+            author=author,
+            date=now_ts - timedelta(days=days_ago),
+            message=msg,
+        )
+        db.add(gc)
+        db.flush()
+        for rel_p, add_n, del_n in changes:
+            f_obj = file_rows.get(rel_p)
+            if f_obj:
+                db.add(GitFileChange(
+                    commit_id=gc.id,
+                    file_id=f_obj.id,
+                    status="MODIFIED",
+                    additions=add_n,
+                    deletions=del_n,
+                ))
+    db.commit()
+
+
 def _find_ready_demo_project(db: Session) -> Project | None:
     existing = (
         db.query(Project)
@@ -180,7 +220,10 @@ def _find_ready_demo_project(db: Session) -> Project | None:
         .filter(Repository.project_id == existing.id, AnalysisJob.status == "COMPLETED")
         .first()
     )
-    return existing if snap else None
+    if snap:
+        _ensure_demo_git_commits(db, snap.id)
+        return existing
+    return None
 
 
 def ensure_demo_project(db: Session) -> Project:
@@ -458,5 +501,6 @@ def _seed_demo_project_unlocked(db: Session) -> Project:
         ),
     ])
 
-    db.commit()
+    db.flush()
+    _ensure_demo_git_commits(db, snapshot.id, file_rows=file_rows)
     return existing

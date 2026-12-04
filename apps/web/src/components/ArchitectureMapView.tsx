@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
+import { Activity, Code, Code2, ExternalLink, GitCommit, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -15,6 +15,7 @@ import ShareProjectModal from '@/components/ShareProjectModal';
 import FlowTracerDrawer, { FlowEndpointItem, FlowSuggestedEntry, FlowTraceData } from '@/components/FlowTracerDrawer';
 import OnboardingTourCard, { OnboardingTourData } from '@/components/OnboardingTourCard';
 import SecurityAuditDrawer, { SecurityAuditData } from '@/components/SecurityAuditDrawer';
+import HotspotsDrawer, { ChurnHotspotsData, buildVsCodeFileUri } from '@/components/HotspotsDrawer';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -442,6 +443,26 @@ export default function ArchitectureMapView({
   const [showSecurityDrawer, setShowSecurityDrawer] = useState(false);
   const [loadingSecurity, setLoadingSecurity] = useState(false);
   const [securityAudit, setSecurityAudit] = useState<SecurityAuditData | null>(null);
+  const [showHotspotsDrawer, setShowHotspotsDrawer] = useState(false);
+  const [loadingHotspots, setLoadingHotspots] = useState(false);
+  const [hotspotsData, setHotspotsData] = useState<ChurnHotspotsData | null>(null);
+  const [localRepoRoot, setLocalRepoRoot] = useState('');
+  const [showEntityVsCodeInput, setShowEntityVsCodeInput] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setLocalRepoRoot(localStorage.getItem(`codemap_local_root_${effectiveId}`) || '');
+  }, [effectiveId]);
+
+  const handleChangeLocalRepoRoot = useCallback(
+    (value: string) => {
+      setLocalRepoRoot(value);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(`codemap_local_root_${effectiveId}`, value);
+      }
+    },
+    [effectiveId]
+  );
   const [impactReport, setImpactReport] = useState<ImpactReportData | null>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [removedRootIds, setRemovedRootIds] = useState<string[]>([]);
@@ -917,10 +938,13 @@ export default function ArchitectureMapView({
     const flowDepths = activeFlowTrace?.depths as Record<string, number> | undefined;
     const nodeSecMap = showSecurityDrawer ? securityAudit?.node_security : undefined;
     const hasSecFindings = Boolean(showSecurityDrawer && securityAudit && securityAudit.findings.length > 0);
+    const nodeChurnMap = showHotspotsDrawer ? hotspotsData?.node_churn : undefined;
+    const hasHotspotFocus = Boolean(showHotspotsDrawer && hotspotsData && hotspotsData.hotspots.length > 0);
     return visibleGraph.layoutedNodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
       const flowStep = flowDepths ? flowDepths[n.id] : undefined;
       const secInfo = nodeSecMap ? nodeSecMap[n.id] : undefined;
+      const churnInfo = nodeChurnMap ? nodeChurnMap[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       const basePos = dragState.manual[n.id] || n.position;
@@ -941,17 +965,20 @@ export default function ArchitectureMapView({
           flowStep: typeof flowStep === 'number' ? flowStep : null,
           securitySeverity: secInfo ? secInfo.severity : null,
           securityCount: secInfo ? secInfo.count : null,
+          churnCount: churnInfo ? churnInfo.commits : null,
+          isBugMagnet: Boolean(churnInfo?.is_bug_magnet),
           brokenByDeletion: Boolean(brokenDepsByNodeId[n.id]?.length),
           contextMuted: typeFilter !== 'all' && !matchesType,
           dimmed: Boolean(
             (impactReport && !isTarget && typeof depth !== 'number') ||
               (activeFlowTrace && typeof flowStep !== 'number') ||
-              (hasSecFindings && !secInfo && !n.data?.isRoot)
+              (hasSecFindings && !secInfo && !n.data?.isRoot) ||
+              (hasHotspotFocus && !churnInfo && !n.data?.isRoot)
           ),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, showSecurityDrawer, securityAudit, typeFilter, brokenDepsByNodeId]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, showSecurityDrawer, securityAudit, showHotspotsDrawer, hotspotsData, typeFilter, brokenDepsByNodeId]);
 
   const healthCounts = useMemo(() => {
     const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
@@ -1554,6 +1581,8 @@ export default function ArchitectureMapView({
     async (entryId: string) => {
       if (!entryId || entryId === 'project-root' || entryId.startsWith('folder-')) return;
       setShowFlowDrawer(true);
+      setShowSecurityDrawer(false);
+      setShowHotspotsDrawer(false);
       setImpactReport(null);
       setShowHealth(false);
       setTracingFlow(true);
@@ -1605,6 +1634,8 @@ export default function ArchitectureMapView({
       return;
     }
     setShowFlowDrawer(true);
+    setShowSecurityDrawer(false);
+    setShowHotspotsDrawer(false);
     setShowHealth(false);
     if (!flowsLoaded) {
       setLoadingFlows(true);
@@ -1824,6 +1855,7 @@ export default function ArchitectureMapView({
     }
     setShowSecurityDrawer(true);
     setShowFlowDrawer(false);
+    setShowHotspotsDrawer(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (securityAudit) return;
@@ -1845,6 +1877,36 @@ export default function ArchitectureMapView({
       setLoadingSecurity(false);
     }
   }, [showSecurityDrawer, securityAudit, shareToken, projectId]);
+
+  const toggleHotspotsDrawer = useCallback(async () => {
+    if (showHotspotsDrawer) {
+      setShowHotspotsDrawer(false);
+      return;
+    }
+    setShowHotspotsDrawer(true);
+    setShowSecurityDrawer(false);
+    setShowFlowDrawer(false);
+    setShowHealth(false);
+    setActiveFlowTrace(null);
+    if (hotspotsData) return;
+    setLoadingHotspots(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const url = shareToken
+        ? `${apiBase}/api/public/share/${shareToken}/churn`
+        : `${apiBase}/api/analysis/projects/${projectId}/churn`;
+      const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const payload: ChurnHotspotsData = await res.json();
+        setHotspotsData(payload);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingHotspots(false);
+    }
+  }, [showHotspotsDrawer, hotspotsData, shareToken, projectId]);
 
   if (loading) {
     return (
@@ -2016,6 +2078,15 @@ export default function ArchitectureMapView({
           }}
           onClose={() => setShowSecurityDrawer(false)}
         />
+        <HotspotsDrawer
+          isOpen={showHotspotsDrawer}
+          loading={loadingHotspots}
+          data={hotspotsData}
+          localRepoRoot={localRepoRoot}
+          onChangeLocalRepoRoot={handleChangeLocalRepoRoot}
+          onFocusNode={(nid) => focusNode(nid)}
+          onClose={() => setShowHotspotsDrawer(false)}
+        />
         <div className="flex-1 relative">
           <ArchitectureCanvas
             nodes={renderedNodes}
@@ -2071,6 +2142,7 @@ export default function ArchitectureMapView({
             <button
               onClick={() => {
                 setShowSecurityDrawer(false);
+                setShowHotspotsDrawer(false);
                 setShowFlowDrawer(false);
                 setShowHealth((v) => !v);
                 setActiveFlowTrace(null);
@@ -2084,6 +2156,7 @@ export default function ArchitectureMapView({
             <button
               onClick={() => {
                 setShowSecurityDrawer(false);
+                setShowHotspotsDrawer(false);
                 toggleFlowDrawer();
               }}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showFlowDrawer || activeFlowTrace ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
@@ -2107,6 +2180,14 @@ export default function ArchitectureMapView({
             >
               <ShieldAlert size={12} />
               Security
+            </button>
+            <button
+              onClick={toggleHotspotsDrawer}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showHotspotsDrawer ? 'border-amber-400/60 bg-amber-500/15 text-amber-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Detect Bug Magnets (Git Commit Churn × Complexity)"
+            >
+              <GitCommit size={12} />
+              Hotspots
             </button>
             <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
             <div className="hidden sm:flex items-center gap-1">
@@ -2391,6 +2472,76 @@ export default function ArchitectureMapView({
                             <GitMerge size={16} className="text-gray-500" />
                             <span>Type: <span className="text-white font-mono capitalize">{entityDetails.type}</span></span>
                           </div>
+                          {entityDetails.file_path && entityDetails.file_path !== 'Workspace Folder' && (
+                            <div className="mt-3 pt-3 border-t border-gray-800/70 space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {entityDetails.github_url && (
+                                  <a
+                                    href={entityDetails.github_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-gray-800/90 text-gray-100 border border-gray-700 hover:border-gray-500 transition"
+                                  >
+                                    <ExternalLink size={12} className="text-indigo-300" /> View on GitHub
+                                  </a>
+                                )}
+                                {(() => {
+                                  const vsUri = buildVsCodeFileUri(
+                                    localRepoRoot,
+                                    entityDetails.file_path,
+                                    entityDetails.start_line || 1
+                                  );
+                                  return vsUri ? (
+                                    <a
+                                      href={vsUri}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-sky-500/15 text-sky-200 border border-sky-400/40 hover:bg-sky-500/25 transition"
+                                    >
+                                      <Code2 size={12} /> Open in VS Code
+                                    </a>
+                                  ) : (
+                                    <button
+                                      onClick={() => setShowEntityVsCodeInput((v) => !v)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-gray-900 text-gray-300 border border-gray-700 hover:border-sky-400/50 hover:text-sky-200 transition"
+                                    >
+                                      <Code2 size={12} className="text-sky-400" /> Open in VS Code
+                                    </button>
+                                  );
+                                })()}
+                              </div>
+                              {showEntityVsCodeInput && (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={localRepoRoot}
+                                    onChange={(e) => handleChangeLocalRepoRoot(e.target.value)}
+                                    placeholder="/Users/you/projects/repo-name"
+                                    className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-gray-950 border border-gray-800 text-[11px] font-mono text-gray-200 placeholder:text-gray-600 focus:outline-none focus:border-sky-500/60"
+                                  />
+                                  <button
+                                    onClick={() => setShowEntityVsCodeInput(false)}
+                                    className="px-2 py-1 rounded-lg text-[10px] bg-gray-800 text-gray-300 hover:text-white"
+                                  >
+                                    Done
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {entityDetails.churn && (
+                            <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span className="inline-flex items-center gap-1.5 text-amber-300 font-medium">
+                                <GitCommit size={12} />
+                                {entityDetails.churn.commits} commit{entityDetails.churn.commits === 1 ? '' : 's'}
+                              </span>
+                              <span className="font-mono text-gray-400">
+                                <span className="text-emerald-400">+{entityDetails.churn.additions}</span>
+                                {' / '}
+                                <span className="text-rose-400">-{entityDetails.churn.deletions}</span>
+                                {' · '}
+                                {entityDetails.churn.authors_count} author{entityDetails.churn.authors_count === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                          )}
                           {selectedNodeData && typeof selectedNodeData.pagerank === 'number' && (
                             <div className="mt-4 pt-3 border-t border-gray-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                               <div className="bg-gray-950/70 rounded-lg p-2 border border-gray-800/70">

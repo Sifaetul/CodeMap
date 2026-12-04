@@ -30,6 +30,7 @@ from packages.shared.demo_seed import DEMO_SHARE_TOKEN, ensure_demo_project
 from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from packages.shared.onboarding_tour import build_onboarding_tour
 from packages.shared.security_audit import run_security_audit
+from packages.shared.churn_analysis import build_churn_hotspots
 from packages.shared.models import Project, Repository, RepositorySnapshot
 
 router = APIRouter()
@@ -155,6 +156,12 @@ def get_shared_onboarding_tour(token: str, db: Session = Depends(get_db)) -> Dic
 def get_shared_security_audit(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     project = resolve_public_project(token, db)
     return run_security_audit(db, project)
+
+
+@router.get("/share/{token}/churn")
+def get_shared_churn_hotspots(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return build_churn_hotspots(db, project)
 
 
 @router.get("/share/{token}/search")

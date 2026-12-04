@@ -18,6 +18,8 @@ export type CanvasNode = {
     flowStep?: number | null;
     securitySeverity?: 'critical' | 'high' | 'medium' | null;
     securityCount?: number | null;
+    churnCount?: number | null;
+    isBugMagnet?: boolean;
     brokenByDeletion?: boolean;
     instability?: number;
     pagerank?: number;
@@ -1615,6 +1617,8 @@ export default function ArchitectureCanvas({
         const flowStep = typeof data.flowStep === 'number' ? data.flowStep : null;
         const secSev = data.securitySeverity || null;
         const secCount = typeof data.securityCount === 'number' ? data.securityCount : 0;
+        const churnCount = typeof data.churnCount === 'number' ? data.churnCount : 0;
+        const isBugMagnet = Boolean(data.isBugMagnet);
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
         const healthGrade = data.healthGrade;
@@ -1673,6 +1677,11 @@ export default function ArchitectureCanvas({
           borderW = 2.1;
           auraColor = 'rgba(251, 146, 60, 0.32)';
           auraWidth = 5.5;
+        } else if (isBugMagnet || churnCount > 0) {
+          borderColor = isBugMagnet ? '#f97316' : '#f59e0b';
+          borderW = isBugMagnet ? 2.25 : 1.8;
+          auraColor = isBugMagnet ? 'rgba(249, 115, 22, 0.36)' : 'rgba(245, 158, 11, 0.25)';
+          auraWidth = isBugMagnet ? 6 : 4.5;
         } else if (isSelected) {
           borderColor = '#a8adff';
           borderW = 2.4;
@@ -1706,9 +1715,13 @@ export default function ArchitectureCanvas({
                   : '#eab308'
               : data.brokenByDeletion && !isSelected && impactDepth === null
                 ? '#fb923c'
-                : healthAccent && !isSelected && impactDepth === null
-                  ? healthAccent
-                  : palette.c2;
+                : (isBugMagnet || churnCount > 0) && !isSelected && impactDepth === null
+                  ? isBugMagnet
+                    ? '#f97316'
+                    : '#f59e0b'
+                  : healthAccent && !isSelected && impactDepth === null
+                    ? healthAccent
+                    : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
@@ -1728,7 +1741,17 @@ export default function ArchitectureCanvas({
           ctx.fillStyle = palette.bgTop;
           ctx.fill();
           ctx.strokeStyle =
-            isSelected || isHovered || impactDepth !== null || data.brokenByDeletion || healthAccent ? borderColor : palette.rim;
+            isSelected ||
+            isHovered ||
+            impactDepth !== null ||
+            flowStep !== null ||
+            secSev ||
+            isBugMagnet ||
+            churnCount > 0 ||
+            data.brokenByDeletion ||
+            healthAccent
+              ? borderColor
+              : palette.rim;
           ctx.lineWidth = (isSelected || isHovered || (healthAccent && !healthDim) ? 2.6 : 1.4) * invLine;
           ctx.stroke();
 
@@ -2039,6 +2062,21 @@ export default function ArchitectureCanvas({
           ctx.textBaseline = 'middle';
           ctx.textAlign = 'center';
           ctx.fillText(brokenLabel, nx + nw - pillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
+        } else if (isBugMagnet || churnCount > 0) {
+          const churnLabel = isBugMagnet ? `HOT · ${churnCount}` : `${churnCount} COMMITS`;
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+          const cPillW = Math.max(50, ctx.measureText(churnLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - cPillW - 8, ny + 10, cPillW, 17, 5);
+          ctx.fillStyle = isBugMagnet ? 'rgba(249, 115, 22, 0.30)' : 'rgba(245, 158, 11, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = isBugMagnet ? 'rgba(251, 146, 60, 0.75)' : 'rgba(251, 191, 36, 0.6)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = isBugMagnet ? '#fdba74' : '#fde68a';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          ctx.fillText(churnLabel, nx + nw - cPillW / 2 - 8, ny + 18.5);
           ctx.textAlign = 'left';
         } else if (data.showHealth && !data.isRoot) {
           const label =
