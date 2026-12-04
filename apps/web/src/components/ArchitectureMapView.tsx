@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -13,6 +13,7 @@ import CodeViewer from '@/components/CodeViewer';
 import DeleteImpactModal, { ImpactReportData } from '@/components/DeleteImpactModal';
 import ShareProjectModal from '@/components/ShareProjectModal';
 import FlowTracerDrawer, { FlowEndpointItem, FlowSuggestedEntry, FlowTraceData } from '@/components/FlowTracerDrawer';
+import OnboardingTourCard, { OnboardingTourData } from '@/components/OnboardingTourCard';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -433,6 +434,10 @@ export default function ArchitectureMapView({
   const [loadingFlows, setLoadingFlows] = useState(false);
   const [tracingFlow, setTracingFlow] = useState(false);
   const [activeFlowTrace, setActiveFlowTrace] = useState<FlowTraceData | null>(null);
+  const [showTourCard, setShowTourCard] = useState(false);
+  const [loadingTour, setLoadingTour] = useState(false);
+  const [tourData, setTourData] = useState<OnboardingTourData | null>(null);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
   const [impactReport, setImpactReport] = useState<ImpactReportData | null>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [removedRootIds, setRemovedRootIds] = useState<string[]>([]);
@@ -1758,6 +1763,50 @@ export default function ArchitectureMapView({
     [handleNodeClick, hierarchyMeta, collapsedIds, clearDragState]
   );
 
+  const selectTourStep = useCallback(
+    (idx: number, sourceData?: OnboardingTourData | null) => {
+      const dataToUse = sourceData || tourData;
+      const chapter = dataToUse?.chapters?.[idx];
+      setTourStepIndex(idx);
+      if (chapter?.node_id) {
+        focusNode(chapter.node_id);
+      }
+    },
+    [tourData, focusNode]
+  );
+
+  const toggleOnboardingTour = useCallback(async () => {
+    if (showTourCard) {
+      setShowTourCard(false);
+      return;
+    }
+    setShowTourCard(true);
+    if (tourData) {
+      selectTourStep(tourStepIndex, tourData);
+      return;
+    }
+    setLoadingTour(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const url = shareToken
+        ? `${apiBase}/api/public/share/${shareToken}/onboarding-tour`
+        : `${apiBase}/api/projects/${projectId}/onboarding-tour`;
+      const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const data: OnboardingTourData = await res.json();
+        setTourData(data);
+        if (data.chapters?.length > 0) {
+          selectTourStep(0, data);
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingTour(false);
+    }
+  }, [showTourCard, tourData, tourStepIndex, shareToken, projectId, selectTourStep]);
+
   if (loading) {
     return (
       <div className="h-screen bg-transparent flex items-center justify-center">
@@ -1984,6 +2033,14 @@ export default function ArchitectureMapView({
               <Route size={12} />
               Flows
             </button>
+            <button
+              onClick={toggleOnboardingTour}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showTourCard ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-100' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Start 5-minute interactive codebase onboarding walkthrough"
+            >
+              <Compass size={12} />
+              Tour
+            </button>
             <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
             <div className="hidden sm:flex items-center gap-1">
               {(['all', 'file', 'class', 'function'] as const).map((t) => (
@@ -2144,6 +2201,23 @@ export default function ArchitectureMapView({
             </div>
           )}
           </div>
+
+          <OnboardingTourCard
+            isOpen={showTourCard}
+            loading={loadingTour}
+            tour={tourData}
+            stepIndex={tourStepIndex}
+            onSelectStep={(idx) => selectTourStep(idx)}
+            onAskAi={(prompt, ch) => {
+              focusCounterRef.current += 1;
+              setAiPromptRequest({
+                text: prompt,
+                nonce: focusCounterRef.current,
+              });
+              if (ch?.node_id) focusNode(ch.node_id);
+            }}
+            onClose={() => setShowTourCard(false)}
+          />
         </div>
 
         <AnimatePresence>

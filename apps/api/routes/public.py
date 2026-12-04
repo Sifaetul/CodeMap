@@ -28,6 +28,7 @@ from packages.shared.ai.retriever import (
 )
 from packages.shared.demo_seed import DEMO_SHARE_TOKEN, ensure_demo_project
 from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
+from packages.shared.onboarding_tour import build_onboarding_tour
 from packages.shared.models import Project, Repository, RepositorySnapshot
 
 router = APIRouter()
@@ -141,6 +142,12 @@ def trace_shared_project_flow(
 ) -> Dict[str, Any]:
     project = resolve_public_project(token, db)
     return trace_execution_flow(db, project, entity_id=entity_id, max_depth=max_depth)
+
+
+@router.get("/share/{token}/onboarding-tour")
+def get_shared_onboarding_tour(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return build_onboarding_tour(db, project)
 
 
 @router.get("/share/{token}/search")
