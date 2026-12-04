@@ -14,6 +14,7 @@ import DeleteImpactModal, { ImpactReportData } from '@/components/DeleteImpactMo
 import ShareProjectModal from '@/components/ShareProjectModal';
 import FlowTracerDrawer, { FlowEndpointItem, FlowSuggestedEntry, FlowTraceData } from '@/components/FlowTracerDrawer';
 import OnboardingTourCard, { OnboardingTourData } from '@/components/OnboardingTourCard';
+import SecurityAuditDrawer, { SecurityAuditData } from '@/components/SecurityAuditDrawer';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -438,6 +439,9 @@ export default function ArchitectureMapView({
   const [loadingTour, setLoadingTour] = useState(false);
   const [tourData, setTourData] = useState<OnboardingTourData | null>(null);
   const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [showSecurityDrawer, setShowSecurityDrawer] = useState(false);
+  const [loadingSecurity, setLoadingSecurity] = useState(false);
+  const [securityAudit, setSecurityAudit] = useState<SecurityAuditData | null>(null);
   const [impactReport, setImpactReport] = useState<ImpactReportData | null>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [removedRootIds, setRemovedRootIds] = useState<string[]>([]);
@@ -911,9 +915,12 @@ export default function ArchitectureMapView({
   const renderedNodes = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
     const flowDepths = activeFlowTrace?.depths as Record<string, number> | undefined;
+    const nodeSecMap = showSecurityDrawer ? securityAudit?.node_security : undefined;
+    const hasSecFindings = Boolean(showSecurityDrawer && securityAudit && securityAudit.findings.length > 0);
     return visibleGraph.layoutedNodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
       const flowStep = flowDepths ? flowDepths[n.id] : undefined;
+      const secInfo = nodeSecMap ? nodeSecMap[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       const basePos = dragState.manual[n.id] || n.position;
@@ -932,16 +939,19 @@ export default function ArchitectureMapView({
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
           flowStep: typeof flowStep === 'number' ? flowStep : null,
+          securitySeverity: secInfo ? secInfo.severity : null,
+          securityCount: secInfo ? secInfo.count : null,
           brokenByDeletion: Boolean(brokenDepsByNodeId[n.id]?.length),
           contextMuted: typeFilter !== 'all' && !matchesType,
           dimmed: Boolean(
             (impactReport && !isTarget && typeof depth !== 'number') ||
-              (activeFlowTrace && typeof flowStep !== 'number')
+              (activeFlowTrace && typeof flowStep !== 'number') ||
+              (hasSecFindings && !secInfo && !n.data?.isRoot)
           ),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, typeFilter, brokenDepsByNodeId]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, showSecurityDrawer, securityAudit, typeFilter, brokenDepsByNodeId]);
 
   const healthCounts = useMemo(() => {
     const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
@@ -1807,6 +1817,35 @@ export default function ArchitectureMapView({
     }
   }, [showTourCard, tourData, tourStepIndex, shareToken, projectId, selectTourStep]);
 
+  const toggleSecurityAudit = useCallback(async () => {
+    if (showSecurityDrawer) {
+      setShowSecurityDrawer(false);
+      return;
+    }
+    setShowSecurityDrawer(true);
+    setShowFlowDrawer(false);
+    setShowHealth(false);
+    setActiveFlowTrace(null);
+    if (securityAudit) return;
+    setLoadingSecurity(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const url = shareToken
+        ? `${apiBase}/api/public/share/${shareToken}/security`
+        : `${apiBase}/api/analysis/projects/${projectId}/security`;
+      const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const payload: SecurityAuditData = await res.json();
+        setSecurityAudit(payload);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingSecurity(false);
+    }
+  }, [showSecurityDrawer, securityAudit, shareToken, projectId]);
+
   if (loading) {
     return (
       <div className="h-screen bg-transparent flex items-center justify-center">
@@ -1962,6 +2001,21 @@ export default function ArchitectureMapView({
           onClearTrace={() => setActiveFlowTrace(null)}
           onClose={() => setShowFlowDrawer(false)}
         />
+        <SecurityAuditDrawer
+          isOpen={showSecurityDrawer}
+          loading={loadingSecurity}
+          audit={securityAudit}
+          onFocusNode={(nid) => focusNode(nid)}
+          onAskAi={(finding) => {
+            focusCounterRef.current += 1;
+            setAiPromptRequest({
+              text: `Explain this ${finding.severity.toUpperCase()} security finding ("${finding.title}" in ${finding.file_path} line ${finding.line_number}) and write the exact secure fix.`,
+              nonce: focusCounterRef.current,
+            });
+            focusNode(finding.node_id);
+          }}
+          onClose={() => setShowSecurityDrawer(false)}
+        />
         <div className="flex-1 relative">
           <ArchitectureCanvas
             nodes={renderedNodes}
@@ -2016,6 +2070,8 @@ export default function ArchitectureMapView({
             ))}
             <button
               onClick={() => {
+                setShowSecurityDrawer(false);
+                setShowFlowDrawer(false);
                 setShowHealth((v) => !v);
                 setActiveFlowTrace(null);
               }}
@@ -2026,7 +2082,10 @@ export default function ArchitectureMapView({
               Health
             </button>
             <button
-              onClick={toggleFlowDrawer}
+              onClick={() => {
+                setShowSecurityDrawer(false);
+                toggleFlowDrawer();
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showFlowDrawer || activeFlowTrace ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
               title="Trace End-to-End Request Flow (API Route -> Service -> DB)"
             >
@@ -2040,6 +2099,14 @@ export default function ArchitectureMapView({
             >
               <Compass size={12} />
               Tour
+            </button>
+            <button
+              onClick={toggleSecurityAudit}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showSecurityDrawer ? 'border-rose-400/60 bg-rose-500/15 text-rose-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Inspect Security & Auth Exposure findings across the codebase"
+            >
+              <ShieldAlert size={12} />
+              Security
             </button>
             <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
             <div className="hidden sm:flex items-center gap-1">

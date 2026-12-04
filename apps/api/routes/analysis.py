@@ -16,6 +16,7 @@ from packages.shared.models import (
 )
 from packages.shared.models.code_entity import File, CodeEntity
 from packages.shared.models.relationship import CallRelationship, Dependency
+from packages.shared.security_audit import run_security_audit
 
 router = APIRouter()
 
@@ -235,3 +236,16 @@ def build_project_inventory_payload(db: Session, project: Project):
             for model, ce, f in model_rows
         ],
     }
+
+
+@router.get("/projects/{project_id}/security")
+def get_project_security_audit(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Static security & auth exposure audit for the project's latest analyzed snapshot."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return run_security_audit(db, project)

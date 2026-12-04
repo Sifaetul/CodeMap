@@ -16,6 +16,8 @@ export type CanvasNode = {
     showHealth?: boolean;
     impactDepth?: number | null;
     flowStep?: number | null;
+    securitySeverity?: 'critical' | 'high' | 'medium' | null;
+    securityCount?: number | null;
     brokenByDeletion?: boolean;
     instability?: number;
     pagerank?: number;
@@ -1611,6 +1613,8 @@ export default function ArchitectureCanvas({
           showExpandGlow && (n.id === activeAnim!.highlightParentId || activeAnim!.highlightChildIds.has(n.id));
         const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
         const flowStep = typeof data.flowStep === 'number' ? data.flowStep : null;
+        const secSev = data.securitySeverity || null;
+        const secCount = typeof data.securityCount === 'number' ? data.securityCount : 0;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
         const healthGrade = data.healthGrade;
@@ -1654,6 +1658,16 @@ export default function ArchitectureCanvas({
           borderW = 2.25;
           auraColor = 'rgba(34, 211, 238, 0.36)';
           auraWidth = 6;
+        } else if (secSev) {
+          borderColor = secSev === 'critical' ? '#f43f5e' : secSev === 'high' ? '#fb923c' : '#eab308';
+          borderW = secSev === 'critical' ? 2.3 : 2.0;
+          auraColor =
+            secSev === 'critical'
+              ? 'rgba(244, 63, 94, 0.36)'
+              : secSev === 'high'
+                ? 'rgba(251, 146, 60, 0.32)'
+                : 'rgba(234, 179, 8, 0.28)';
+          auraWidth = 6;
         } else if (data.brokenByDeletion) {
           borderColor = '#fb923c';
           borderW = 2.1;
@@ -1684,11 +1698,17 @@ export default function ArchitectureCanvas({
         const accentRibbonColor =
           flowStep !== null && !isSelected && impactDepth === null
             ? '#06b6d4'
-            : data.brokenByDeletion && !isSelected && impactDepth === null
-              ? '#fb923c'
-              : healthAccent && !isSelected && impactDepth === null
-                ? healthAccent
-                : palette.c2;
+            : secSev && !isSelected && impactDepth === null
+              ? secSev === 'critical'
+                ? '#f43f5e'
+                : secSev === 'high'
+                  ? '#fb923c'
+                  : '#eab308'
+              : data.brokenByDeletion && !isSelected && impactDepth === null
+                ? '#fb923c'
+                : healthAccent && !isSelected && impactDepth === null
+                  ? healthAccent
+                  : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
@@ -1979,6 +1999,31 @@ export default function ArchitectureCanvas({
           ctx.textBaseline = 'middle';
           ctx.textAlign = 'center';
           ctx.fillText(flowLabel, nx + nw - fPillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
+        } else if (secSev) {
+          const secLabel = `${secSev === 'critical' ? 'CRIT' : secSev === 'high' ? 'HIGH' : 'WARN'}${secCount > 1 ? ` · ${secCount}` : ''}`;
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+          const sPillW = Math.max(44, ctx.measureText(secLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - sPillW - 8, ny + 10, sPillW, 17, 5);
+          ctx.fillStyle =
+            secSev === 'critical'
+              ? 'rgba(244, 63, 94, 0.28)'
+              : secSev === 'high'
+                ? 'rgba(249, 115, 22, 0.28)'
+                : 'rgba(234, 179, 8, 0.24)';
+          ctx.fill();
+          ctx.strokeStyle =
+            secSev === 'critical'
+              ? 'rgba(251, 113, 133, 0.7)'
+              : secSev === 'high'
+                ? 'rgba(251, 146, 60, 0.7)'
+                : 'rgba(250, 204, 21, 0.65)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = secSev === 'critical' ? '#fda4af' : secSev === 'high' ? '#fdba74' : '#fde047';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          ctx.fillText(secLabel, nx + nw - sPillW / 2 - 8, ny + 18.5);
           ctx.textAlign = 'left';
         } else if (data.brokenByDeletion) {
           const brokenLabel = 'BROKEN REF';
