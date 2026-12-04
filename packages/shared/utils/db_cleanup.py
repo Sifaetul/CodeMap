@@ -7,6 +7,7 @@ from packages.shared.models import (
     ApiEndpoint,
     ArchitectureComponent,
     ArchitectureRelationship,
+    ArchitectureRule,
     AuditLog,
     CallRelationship,
     ChatMessage,
@@ -134,6 +135,9 @@ def delete_project_records(db: Session, project: Project) -> list[str]:
 
     db.query(AuditLog).filter(AuditLog.project_id == project.id).update(
         {AuditLog.project_id: None}, synchronize_session=False
+    )
+    db.query(ArchitectureRule).filter(ArchitectureRule.project_id == project.id).delete(
+        synchronize_session=False
     )
     delete_snapshot_records(db, snapshot_ids, project_id=project.id)
     if repo_ids:

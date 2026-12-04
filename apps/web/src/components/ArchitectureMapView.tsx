@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, Code2, ExternalLink, GitCommit, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
+import { Activity, Code, Code2, ExternalLink, GitCommit, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, Scale, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -16,6 +16,7 @@ import FlowTracerDrawer, { FlowEndpointItem, FlowSuggestedEntry, FlowTraceData }
 import OnboardingTourCard, { OnboardingTourData } from '@/components/OnboardingTourCard';
 import SecurityAuditDrawer, { SecurityAuditData } from '@/components/SecurityAuditDrawer';
 import HotspotsDrawer, { ChurnHotspotsData, buildVsCodeFileUri } from '@/components/HotspotsDrawer';
+import RulesLinterDrawer, { BoundaryRulePayload, BoundaryRulesData } from '@/components/RulesLinterDrawer';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -446,6 +447,10 @@ export default function ArchitectureMapView({
   const [showHotspotsDrawer, setShowHotspotsDrawer] = useState(false);
   const [loadingHotspots, setLoadingHotspots] = useState(false);
   const [hotspotsData, setHotspotsData] = useState<ChurnHotspotsData | null>(null);
+  const [showRulesDrawer, setShowRulesDrawer] = useState(false);
+  const [loadingRules, setLoadingRules] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
+  const [rulesData, setRulesData] = useState<BoundaryRulesData | null>(null);
   const [localRepoRoot, setLocalRepoRoot] = useState('');
   const [showEntityVsCodeInput, setShowEntityVsCodeInput] = useState(false);
 
@@ -940,11 +945,14 @@ export default function ArchitectureMapView({
     const hasSecFindings = Boolean(showSecurityDrawer && securityAudit && securityAudit.findings.length > 0);
     const nodeChurnMap = showHotspotsDrawer ? hotspotsData?.node_churn : undefined;
     const hasHotspotFocus = Boolean(showHotspotsDrawer && hotspotsData && hotspotsData.hotspots.length > 0);
+    const nodeRuleMap = showRulesDrawer ? rulesData?.node_violations : undefined;
+    const hasRuleViolations = Boolean(showRulesDrawer && rulesData && rulesData.violations.length > 0);
     return visibleGraph.layoutedNodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
       const flowStep = flowDepths ? flowDepths[n.id] : undefined;
       const secInfo = nodeSecMap ? nodeSecMap[n.id] : undefined;
       const churnInfo = nodeChurnMap ? nodeChurnMap[n.id] : undefined;
+      const ruleInfo = nodeRuleMap ? nodeRuleMap[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       const basePos = dragState.manual[n.id] || n.position;
@@ -967,18 +975,21 @@ export default function ArchitectureMapView({
           securityCount: secInfo ? secInfo.count : null,
           churnCount: churnInfo ? churnInfo.commits : null,
           isBugMagnet: Boolean(churnInfo?.is_bug_magnet),
+          ruleViolationSeverity: ruleInfo ? ruleInfo.severity : null,
+          ruleViolationCount: ruleInfo ? ruleInfo.count : null,
           brokenByDeletion: Boolean(brokenDepsByNodeId[n.id]?.length),
           contextMuted: typeFilter !== 'all' && !matchesType,
           dimmed: Boolean(
             (impactReport && !isTarget && typeof depth !== 'number') ||
               (activeFlowTrace && typeof flowStep !== 'number') ||
               (hasSecFindings && !secInfo && !n.data?.isRoot) ||
-              (hasHotspotFocus && !churnInfo && !n.data?.isRoot)
+              (hasHotspotFocus && !churnInfo && !n.data?.isRoot) ||
+              (hasRuleViolations && !ruleInfo && !n.data?.isRoot)
           ),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, showSecurityDrawer, securityAudit, showHotspotsDrawer, hotspotsData, typeFilter, brokenDepsByNodeId]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, showSecurityDrawer, securityAudit, showHotspotsDrawer, hotspotsData, showRulesDrawer, rulesData, typeFilter, brokenDepsByNodeId]);
 
   const healthCounts = useMemo(() => {
     const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
@@ -1027,9 +1038,24 @@ export default function ArchitectureMapView({
       }
     }
 
+    const ruleViolationPairs = new Set<string>();
+    const ruleViolationList: { source: string; target: string; type: string }[] = [];
+    if (showRulesDrawer && rulesData?.violated_node_pairs) {
+      for (const vp of rulesData.violated_node_pairs) {
+        const s = visibleAncestor(vp.source);
+        const t = visibleAncestor(vp.target);
+        if (!s || !t || s === t) continue;
+        const pk = `${s}->${t}`;
+        if (!ruleViolationPairs.has(pk)) {
+          ruleViolationPairs.add(pk);
+          ruleViolationList.push({ source: s, target: t, type: 'dependency' });
+        }
+      }
+    }
+
     const grouped = new Map<
       string,
-      { id: string; source: string; target: string; type: string; isImpact: boolean; isFlow: boolean; touchesSelected: boolean; touchesImpact: boolean; weight: number }
+      { id: string; source: string; target: string; type: string; isImpact: boolean; isFlow: boolean; isRuleViolation: boolean; touchesSelected: boolean; touchesImpact: boolean; weight: number }
     >();
 
     for (const e of allEdges) {
@@ -1049,6 +1075,7 @@ export default function ArchitectureMapView({
           !isContainment
       );
       const isFlow = !isContainment && flowEdgePairs.has(`${src}->${tgt}`);
+      const isRuleViolation = !isContainment && ruleViolationPairs.has(`${src}->${tgt}`);
       const touchesImpact = Boolean(
         depths &&
           ((src === impactReport?.target_id || typeof depths[src] === 'number') &&
@@ -1061,6 +1088,7 @@ export default function ArchitectureMapView({
         existing.weight += 1;
         existing.isImpact = existing.isImpact || rawImpact;
         existing.isFlow = existing.isFlow || isFlow;
+        existing.isRuleViolation = existing.isRuleViolation || isRuleViolation;
         existing.touchesSelected = existing.touchesSelected || touchesSelected;
         existing.touchesImpact = existing.touchesImpact || touchesImpact;
       } else {
@@ -1071,6 +1099,7 @@ export default function ArchitectureMapView({
           type: e.type,
           isImpact: rawImpact,
           isFlow,
+          isRuleViolation,
           touchesSelected,
           touchesImpact,
           weight: 1,
@@ -1092,6 +1121,28 @@ export default function ArchitectureMapView({
           type: fe.type === 'dependency' ? 'dependency' : 'call',
           isImpact: false,
           isFlow: true,
+          isRuleViolation: false,
+          touchesSelected: false,
+          touchesImpact: false,
+          weight: 1,
+        });
+      }
+    });
+
+    ruleViolationList.forEach((rv) => {
+      const hasExisting = Array.from(grouped.values()).some(
+        (g) => g.source === rv.source && g.target === rv.target && g.type !== 'containment'
+      );
+      if (!hasExisting) {
+        const key = `dependency|${rv.source}|${rv.target}`;
+        grouped.set(key, {
+          id: `rule-${rv.source}-${rv.target}`,
+          source: rv.source,
+          target: rv.target,
+          type: 'dependency',
+          isImpact: false,
+          isFlow: false,
+          isRuleViolation: true,
           touchesSelected: false,
           touchesImpact: false,
           weight: 1,
@@ -1102,14 +1153,16 @@ export default function ArchitectureMapView({
     const hasOverlayLayer = showLayers.call || showLayers.dependency;
     const result: CanvasEdge[] = [];
     grouped.forEach((g) => {
-      if (!g.touchesSelected && !g.touchesImpact && !g.isFlow && !(showLayers as any)[g.type]) return;
+      if (!g.touchesSelected && !g.touchesImpact && !g.isFlow && !g.isRuleViolation && !(showLayers as any)[g.type]) return;
       const isStructure = g.type === 'containment';
       const color = g.isImpact
         ? '#fb7185'
-        : g.isFlow
-          ? '#22d3ee'
-          : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
-      const highlighted = g.isImpact || g.isFlow || g.touchesSelected;
+        : g.isRuleViolation
+          ? '#ef4444'
+          : g.isFlow
+            ? '#22d3ee'
+            : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
+      const highlighted = g.isImpact || g.isRuleViolation || g.isFlow || g.touchesSelected;
       const base = isStructure
         ? hasOverlayLayer
           ? 1.45
@@ -1123,10 +1176,10 @@ export default function ArchitectureMapView({
         target: g.target,
         type: g.type,
         color,
-        strokeWidth: highlighted ? Math.max(g.isFlow ? 3.2 : 2.9, base + 1.4) : base,
+        strokeWidth: highlighted ? Math.max(g.isFlow || g.isRuleViolation ? 3.2 : 2.9, base + 1.4) : base,
         opacity: highlighted
           ? 1
-          : selectedNodeId || impactReport || activeFlowTrace
+          : selectedNodeId || impactReport || activeFlowTrace || (showRulesDrawer && ruleViolationList.length > 0)
             ? isStructure
               ? 0.2
               : 0.12
@@ -1135,14 +1188,14 @@ export default function ArchitectureMapView({
                 ? 0.4
                 : 0.68
               : 0.28,
-        dashed: g.type === 'dependency',
+        dashed: g.type === 'dependency' || g.isRuleViolation,
         highlighted,
         arrow: !isStructure,
         route: isStructure ? edgeRoutes[`${g.source}->${g.target}`] : undefined,
       });
     });
     return result;
-  }, [allEdges, showLayers, selectedNodeId, impactReport, activeFlowTrace, visibleGraph, hierarchyMeta, hiddenByDeletionSet]);
+  }, [allEdges, showLayers, selectedNodeId, impactReport, activeFlowTrace, showRulesDrawer, rulesData, visibleGraph, hierarchyMeta, hiddenByDeletionSet]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
     activeEntityNodeRef.current = nodeId;
@@ -1583,6 +1636,7 @@ export default function ArchitectureMapView({
       setShowFlowDrawer(true);
       setShowSecurityDrawer(false);
       setShowHotspotsDrawer(false);
+      setShowRulesDrawer(false);
       setImpactReport(null);
       setShowHealth(false);
       setTracingFlow(true);
@@ -1636,6 +1690,7 @@ export default function ArchitectureMapView({
     setShowFlowDrawer(true);
     setShowSecurityDrawer(false);
     setShowHotspotsDrawer(false);
+    setShowRulesDrawer(false);
     setShowHealth(false);
     if (!flowsLoaded) {
       setLoadingFlows(true);
@@ -1856,6 +1911,7 @@ export default function ArchitectureMapView({
     setShowSecurityDrawer(true);
     setShowFlowDrawer(false);
     setShowHotspotsDrawer(false);
+    setShowRulesDrawer(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (securityAudit) return;
@@ -1886,6 +1942,7 @@ export default function ArchitectureMapView({
     setShowHotspotsDrawer(true);
     setShowSecurityDrawer(false);
     setShowFlowDrawer(false);
+    setShowRulesDrawer(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (hotspotsData) return;
@@ -1907,6 +1964,113 @@ export default function ArchitectureMapView({
       setLoadingHotspots(false);
     }
   }, [showHotspotsDrawer, hotspotsData, shareToken, projectId]);
+
+  const toggleRulesDrawer = useCallback(async () => {
+    if (showRulesDrawer) {
+      setShowRulesDrawer(false);
+      return;
+    }
+    setShowRulesDrawer(true);
+    setShowSecurityDrawer(false);
+    setShowHotspotsDrawer(false);
+    setShowFlowDrawer(false);
+    setShowHealth(false);
+    setActiveFlowTrace(null);
+    if (rulesData) return;
+    setLoadingRules(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const url = shareToken
+        ? `${apiBase}/api/public/share/${shareToken}/rules`
+        : `${apiBase}/api/analysis/projects/${projectId}/rules`;
+      const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const payload: BoundaryRulesData = await res.json();
+        setRulesData(payload);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingRules(false);
+    }
+  }, [showRulesDrawer, rulesData, shareToken, projectId]);
+
+  const handleCreateOrPreviewRule = useCallback(
+    async (payload: BoundaryRulePayload) => {
+      setSavingRules(true);
+      try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const url = shareToken
+          ? `${apiBase}/api/public/share/${shareToken}/rules/preview`
+          : `${apiBase}/api/analysis/projects/${projectId}/rules`;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (!shareToken && token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const nextData: BoundaryRulesData = await res.json();
+          setRulesData(nextData);
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setSavingRules(false);
+      }
+    },
+    [shareToken, projectId]
+  );
+
+  const handleToggleRule = useCallback(
+    async (ruleId: string, enabled: boolean) => {
+      if (shareToken || !projectId) return;
+      setSavingRules(true);
+      try {
+        const token = localStorage.getItem('token');
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const res = await fetch(`${apiBase}/api/analysis/projects/${projectId}/rules/${ruleId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ enabled }),
+        });
+        if (res.ok) {
+          setRulesData(await res.json());
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setSavingRules(false);
+      }
+    },
+    [shareToken, projectId]
+  );
+
+  const handleDeleteRule = useCallback(
+    async (ruleId: string) => {
+      if (shareToken || !projectId) return;
+      setSavingRules(true);
+      try {
+        const token = localStorage.getItem('token');
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const res = await fetch(`${apiBase}/api/analysis/projects/${projectId}/rules/${ruleId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          setRulesData(await res.json());
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setSavingRules(false);
+      }
+    },
+    [shareToken, projectId]
+  );
 
   if (loading) {
     return (
@@ -2087,6 +2251,26 @@ export default function ArchitectureMapView({
           onFocusNode={(nid) => focusNode(nid)}
           onClose={() => setShowHotspotsDrawer(false)}
         />
+        <RulesLinterDrawer
+          isOpen={showRulesDrawer}
+          loading={loadingRules}
+          saving={savingRules}
+          isPublicView={isPublicView}
+          data={rulesData}
+          onCreateOrPreviewRule={handleCreateOrPreviewRule}
+          onToggleRule={handleToggleRule}
+          onDeleteRule={handleDeleteRule}
+          onFocusNode={(nid) => focusNode(nid)}
+          onAskAi={(v) => {
+            focusCounterRef.current += 1;
+            setAiPromptRequest({
+              text: `Explain this architecture boundary violation ("${v.rule_name}": ${v.message}) and propose how to decouple it safely.`,
+              nonce: focusCounterRef.current,
+            });
+            if (v.source_node_id) focusNode(v.source_node_id);
+          }}
+          onClose={() => setShowRulesDrawer(false)}
+        />
         <div className="flex-1 relative">
           <ArchitectureCanvas
             nodes={renderedNodes}
@@ -2143,6 +2327,7 @@ export default function ArchitectureMapView({
               onClick={() => {
                 setShowSecurityDrawer(false);
                 setShowHotspotsDrawer(false);
+                setShowRulesDrawer(false);
                 setShowFlowDrawer(false);
                 setShowHealth((v) => !v);
                 setActiveFlowTrace(null);
@@ -2157,6 +2342,7 @@ export default function ArchitectureMapView({
               onClick={() => {
                 setShowSecurityDrawer(false);
                 setShowHotspotsDrawer(false);
+                setShowRulesDrawer(false);
                 toggleFlowDrawer();
               }}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showFlowDrawer || activeFlowTrace ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
@@ -2188,6 +2374,14 @@ export default function ArchitectureMapView({
             >
               <GitCommit size={12} />
               Hotspots
+            </button>
+            <button
+              onClick={toggleRulesDrawer}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showRulesDrawer ? 'border-red-400/60 bg-red-500/15 text-red-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Lint layer boundaries, cycles, and coupling rules"
+            >
+              <Scale size={12} />
+              Rules
             </button>
             <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
             <div className="hidden sm:flex items-center gap-1">

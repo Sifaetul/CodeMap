@@ -7,3 +7,4 @@ from .analysis import ApiEndpoint, DatabaseEntity, DatabaseReference, TestEntity
 from .git import GitCommit, GitFileChange
 from .ai import ChatSession, ChatMessage
 from .audit import AuditLog
+from .rule import ArchitectureRule

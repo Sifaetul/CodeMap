@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from apps.api.core.deps import get_db
 from apps.api.routes.analysis import (
+    BoundaryRuleInput,
     build_project_findings_payload,
     build_project_inventory_payload,
     build_project_summary_payload,
@@ -31,6 +32,7 @@ from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from packages.shared.onboarding_tour import build_onboarding_tour
 from packages.shared.security_audit import run_security_audit
 from packages.shared.churn_analysis import build_churn_hotspots
+from packages.shared.boundary_rules import evaluate_boundary_rules
 from packages.shared.models import Project, Repository, RepositorySnapshot
 
 router = APIRouter()
@@ -162,6 +164,23 @@ def get_shared_security_audit(token: str, db: Session = Depends(get_db)) -> Dict
 def get_shared_churn_hotspots(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     project = resolve_public_project(token, db)
     return build_churn_hotspots(db, project)
+
+
+@router.get("/share/{token}/rules")
+def get_shared_boundary_rules(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return evaluate_boundary_rules(db, project)
+
+
+@router.post("/share/{token}/rules/preview")
+def preview_shared_boundary_rule(
+    token: str,
+    payload: BoundaryRuleInput,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Evaluate a temporary boundary rule statelessly in Live Demo without persisting."""
+    project = resolve_public_project(token, db)
+    return evaluate_boundary_rules(db, project, preview_rule=payload.model_dump())
 
 
 @router.get("/share/{token}/search")

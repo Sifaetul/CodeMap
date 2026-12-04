@@ -1,13 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from uuid import UUID
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Literal, Optional
 from apps.api.core.deps import get_db, get_current_user
 from sqlalchemy import func
 from packages.shared.models import (
     AnalysisFinding,
     AnalysisJob,
     ApiEndpoint,
+    ArchitectureRule,
     DatabaseEntity,
     Project,
     Repository,
@@ -18,6 +20,24 @@ from packages.shared.models.code_entity import File, CodeEntity
 from packages.shared.models.relationship import CallRelationship, Dependency
 from packages.shared.security_audit import run_security_audit
 from packages.shared.churn_analysis import build_churn_hotspots
+from packages.shared.boundary_rules import evaluate_boundary_rules
+
+
+class BoundaryRuleInput(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    rule_type: Literal["forbidden_edge", "no_cycles", "max_coupling"] = "forbidden_edge"
+    source_pattern: Optional[str] = Field(default=None, max_length=255)
+    target_pattern: Optional[str] = Field(default=None, max_length=255)
+    threshold: Optional[int] = Field(default=None, ge=1, le=200)
+    severity: Literal["error", "warning"] = "error"
+    enabled: bool = True
+
+
+class BoundaryRulePatch(BaseModel):
+    enabled: Optional[bool] = None
+    severity: Optional[Literal["error", "warning"]] = None
+    threshold: Optional[int] = Field(default=None, ge=1, le=200)
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
 
 router = APIRouter()
 
@@ -263,3 +283,94 @@ def get_project_churn_hotspots(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return build_churn_hotspots(db, project)
+
+
+@router.get("/projects/{project_id}/rules")
+def get_project_boundary_rules(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return configured (or starter preset) architecture boundary rules and violations."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return evaluate_boundary_rules(db, project)
+
+
+@router.post("/projects/{project_id}/rules")
+def create_project_boundary_rule(
+    project_id: UUID,
+    payload: BoundaryRuleInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a persistent architecture boundary rule for the project and re-evaluate."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if payload.rule_type == "forbidden_edge":
+        if not (payload.source_pattern and payload.source_pattern.strip()) or not (payload.target_pattern and payload.target_pattern.strip()):
+            raise HTTPException(status_code=400, detail="Forbidden edge rules require both source_pattern and target_pattern")
+
+    rule = ArchitectureRule(
+        project_id=project.id,
+        name=payload.name.strip(),
+        rule_type=payload.rule_type,
+        source_pattern=payload.source_pattern.strip() if payload.source_pattern else None,
+        target_pattern=payload.target_pattern.strip() if payload.target_pattern else None,
+        threshold=payload.threshold if payload.rule_type == "max_coupling" else None,
+        severity=payload.severity,
+        enabled=payload.enabled,
+    )
+    db.add(rule)
+    db.commit()
+    return evaluate_boundary_rules(db, project)
+
+
+@router.patch("/projects/{project_id}/rules/{rule_id}")
+def update_project_boundary_rule(
+    project_id: UUID,
+    rule_id: UUID,
+    payload: BoundaryRulePatch,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toggle or tune an existing architecture boundary rule."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rule = db.query(ArchitectureRule).filter(ArchitectureRule.id == rule_id, ArchitectureRule.project_id == project.id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Rule not found")
+
+    if payload.enabled is not None:
+        rule.enabled = payload.enabled
+    if payload.severity is not None:
+        rule.severity = payload.severity
+    if payload.threshold is not None and rule.rule_type == "max_coupling":
+        rule.threshold = payload.threshold
+    if payload.name is not None:
+        rule.name = payload.name.strip()
+    db.commit()
+    return evaluate_boundary_rules(db, project)
+
+
+@router.delete("/projects/{project_id}/rules/{rule_id}")
+def delete_project_boundary_rule(
+    project_id: UUID,
+    rule_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete an architecture boundary rule and re-evaluate the remaining suite."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rule = db.query(ArchitectureRule).filter(ArchitectureRule.id == rule_id, ArchitectureRule.project_id == project.id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    db.delete(rule)
+    db.commit()
+    return evaluate_boundary_rules(db, project)

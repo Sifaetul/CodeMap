@@ -20,6 +20,8 @@ export type CanvasNode = {
     securityCount?: number | null;
     churnCount?: number | null;
     isBugMagnet?: boolean;
+    ruleViolationSeverity?: 'error' | 'warning' | null;
+    ruleViolationCount?: number | null;
     brokenByDeletion?: boolean;
     instability?: number;
     pagerank?: number;
@@ -1351,19 +1353,21 @@ export default function ArchitectureCanvas({
 
         if (e.highlighted || e.id === hovEdgeId || touchesHover || isExpandEdge) {
           const sColor =
-            e.color === '#fb7185'
-              ? '#fb7185'
+            e.color === '#fb7185' || e.color === '#ef4444'
+              ? e.color
               : e.type === 'containment'
                 ? TYPE_STYLES[sNode.data.type]?.c2 || e.color
                 : e.color;
           const tColor =
-            e.color === '#fb7185'
-              ? '#fbbf24'
-              : e.type === 'containment'
-                ? TYPE_STYLES[tNode.data.type]?.c2 || e.color
-                : e.type === 'dependency'
-                  ? '#34d399'
-                  : '#c4b5fd';
+            e.color === '#ef4444'
+              ? '#fb7185'
+              : e.color === '#fb7185'
+                ? '#fbbf24'
+                : e.type === 'containment'
+                  ? TYPE_STYLES[tNode.data.type]?.c2 || e.color
+                  : e.type === 'dependency'
+                    ? '#34d399'
+                    : '#c4b5fd';
           topEdges.push({ sx, sy, tx, ty, sColor, tColor, edge: { ...e, highlighted: true, opacity: 1 } });
           continue;
         }
@@ -1619,6 +1623,8 @@ export default function ArchitectureCanvas({
         const secCount = typeof data.securityCount === 'number' ? data.securityCount : 0;
         const churnCount = typeof data.churnCount === 'number' ? data.churnCount : 0;
         const isBugMagnet = Boolean(data.isBugMagnet);
+        const ruleSev = data.ruleViolationSeverity || null;
+        const ruleCount = typeof data.ruleViolationCount === 'number' ? data.ruleViolationCount : 0;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
         const healthGrade = data.healthGrade;
@@ -1677,6 +1683,11 @@ export default function ArchitectureCanvas({
           borderW = 2.1;
           auraColor = 'rgba(251, 146, 60, 0.32)';
           auraWidth = 5.5;
+        } else if (ruleSev) {
+          borderColor = ruleSev === 'error' ? '#ef4444' : '#f59e0b';
+          borderW = ruleSev === 'error' ? 2.35 : 2.0;
+          auraColor = ruleSev === 'error' ? 'rgba(239, 68, 68, 0.4)' : 'rgba(245, 158, 11, 0.3)';
+          auraWidth = 6;
         } else if (isBugMagnet || churnCount > 0) {
           borderColor = isBugMagnet ? '#f97316' : '#f59e0b';
           borderW = isBugMagnet ? 2.25 : 1.8;
@@ -1713,15 +1724,19 @@ export default function ArchitectureCanvas({
                 : secSev === 'high'
                   ? '#fb923c'
                   : '#eab308'
-              : data.brokenByDeletion && !isSelected && impactDepth === null
-                ? '#fb923c'
-                : (isBugMagnet || churnCount > 0) && !isSelected && impactDepth === null
-                  ? isBugMagnet
-                    ? '#f97316'
-                    : '#f59e0b'
-                  : healthAccent && !isSelected && impactDepth === null
-                    ? healthAccent
-                    : palette.c2;
+              : ruleSev && !isSelected && impactDepth === null
+                ? ruleSev === 'error'
+                  ? '#ef4444'
+                  : '#f59e0b'
+                : data.brokenByDeletion && !isSelected && impactDepth === null
+                  ? '#fb923c'
+                  : (isBugMagnet || churnCount > 0) && !isSelected && impactDepth === null
+                    ? isBugMagnet
+                      ? '#f97316'
+                      : '#f59e0b'
+                    : healthAccent && !isSelected && impactDepth === null
+                      ? healthAccent
+                      : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
@@ -1746,6 +1761,7 @@ export default function ArchitectureCanvas({
             impactDepth !== null ||
             flowStep !== null ||
             secSev ||
+            ruleSev ||
             isBugMagnet ||
             churnCount > 0 ||
             data.brokenByDeletion ||
@@ -2047,6 +2063,21 @@ export default function ArchitectureCanvas({
           ctx.textBaseline = 'middle';
           ctx.textAlign = 'center';
           ctx.fillText(secLabel, nx + nw - sPillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
+        } else if (ruleSev) {
+          const rLabel = `${ruleSev === 'error' ? 'RULE ERR' : 'RULE WARN'}${ruleCount > 1 ? ` · ${ruleCount}` : ''}`;
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+          const rPillW = Math.max(54, ctx.measureText(rLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - rPillW - 8, ny + 10, rPillW, 17, 5);
+          ctx.fillStyle = ruleSev === 'error' ? 'rgba(239, 68, 68, 0.30)' : 'rgba(245, 158, 11, 0.25)';
+          ctx.fill();
+          ctx.strokeStyle = ruleSev === 'error' ? 'rgba(248, 113, 113, 0.78)' : 'rgba(251, 191, 36, 0.68)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = ruleSev === 'error' ? '#fecaca' : '#fde68a';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          ctx.fillText(rLabel, nx + nw - rPillW / 2 - 8, ny + 18.5);
           ctx.textAlign = 'left';
         } else if (data.brokenByDeletion) {
           const brokenLabel = 'BROKEN REF';
