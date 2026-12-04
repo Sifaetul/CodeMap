@@ -203,6 +203,7 @@ def compute_blast_radius(
             reverse_adj[callee].add(caller)
 
     depths: Dict[str, int] = {}
+    parents: Dict[str, str] = {}
     queue: deque[Tuple[str, int]] = deque([(target_id, 0)])
     visited: Set[str] = {target_id}
 
@@ -215,6 +216,7 @@ def compute_blast_radius(
                 visited.add(dependent)
                 next_depth = depth + 1
                 depths[dependent] = next_depth
+                parents[dependent] = current
                 queue.append((dependent, next_depth))
 
     direct = sorted([nid for nid, d in depths.items() if d == 1])
@@ -231,5 +233,6 @@ def compute_blast_radius(
         "direct_dependents": direct,
         "transitive_dependents": transitive,
         "depths": depths,
+        "parents": parents,
     }
 

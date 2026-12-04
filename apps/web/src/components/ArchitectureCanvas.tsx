@@ -15,6 +15,7 @@ export type CanvasNode = {
     contextMuted?: boolean;
     showHealth?: boolean;
     impactDepth?: number | null;
+    brokenByDeletion?: boolean;
     instability?: number;
     pagerank?: number;
     ca?: number;
@@ -1646,6 +1647,11 @@ export default function ArchitectureCanvas({
           borderW = 2;
           auraColor = 'rgba(251, 191, 36, 0.28)';
           auraWidth = 5;
+        } else if (data.brokenByDeletion) {
+          borderColor = '#fb923c';
+          borderW = 2.1;
+          auraColor = 'rgba(251, 146, 60, 0.32)';
+          auraWidth = 5.5;
         } else if (isSelected) {
           borderColor = '#a8adff';
           borderW = 2.4;
@@ -1668,7 +1674,12 @@ export default function ArchitectureCanvas({
           auraWidth = healthDim ? 2 : 5.2;
         }
 
-        const accentRibbonColor = healthAccent && !isSelected && impactDepth === null ? healthAccent : palette.c2;
+        const accentRibbonColor =
+          data.brokenByDeletion && !isSelected && impactDepth === null
+            ? '#fb923c'
+            : healthAccent && !isSelected && impactDepth === null
+              ? healthAccent
+              : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
@@ -1688,7 +1699,7 @@ export default function ArchitectureCanvas({
           ctx.fillStyle = palette.bgTop;
           ctx.fill();
           ctx.strokeStyle =
-            isSelected || isHovered || impactDepth !== null || healthAccent ? borderColor : palette.rim;
+            isSelected || isHovered || impactDepth !== null || data.brokenByDeletion || healthAccent ? borderColor : palette.rim;
           ctx.lineWidth = (isSelected || isHovered || (healthAccent && !healthDim) ? 2.6 : 1.4) * invLine;
           ctx.stroke();
 
@@ -1928,15 +1939,38 @@ export default function ArchitectureCanvas({
         const ca = typeof data.ca === 'number' ? data.ca : 0;
         const ce = typeof data.ce === 'number' ? data.ce : 0;
         if (impactDepth !== null) {
-          const pillBg = impactDepth === 1 ? 'rgba(244, 63, 94, 0.25)' : 'rgba(245, 158, 11, 0.25)';
+          const impactLabel = impactDepth === 1 ? 'DIRECT' : `STEP ${impactDepth}`;
+          const pillBg = impactDepth === 1 ? 'rgba(244, 63, 94, 0.28)' : 'rgba(245, 158, 11, 0.26)';
           const pillFg = impactDepth === 1 ? '#fda4af' : '#fcd34d';
-          drawRoundRectPath(ctx, nx + nw - 34, ny + 10, 26, 17, 5);
+          const pillBorder = impactDepth === 1 ? 'rgba(251, 113, 133, 0.6)' : 'rgba(251, 191, 36, 0.55)';
+          ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+          const pillW = Math.max(44, ctx.measureText(impactLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - pillW - 8, ny + 10, pillW, 17, 5);
           ctx.fillStyle = pillBg;
           ctx.fill();
-          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, monospace';
+          ctx.strokeStyle = pillBorder;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
           ctx.fillStyle = pillFg;
           ctx.textBaseline = 'middle';
-          ctx.fillText(`${impactDepth}h`, nx + nw - 28, ny + 18.5);
+          ctx.textAlign = 'center';
+          ctx.fillText(impactLabel, nx + nw - pillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
+        } else if (data.brokenByDeletion) {
+          const brokenLabel = 'BROKEN REF';
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+          const pillW = Math.max(58, ctx.measureText(brokenLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - pillW - 8, ny + 10, pillW, 17, 5);
+          ctx.fillStyle = 'rgba(249, 115, 22, 0.28)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.7)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = '#fdba74';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          ctx.fillText(brokenLabel, nx + nw - pillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
         } else if (data.showHealth && !data.isRoot) {
           const label =
             data.healthBadge ||

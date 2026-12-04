@@ -179,9 +179,24 @@ def test_simulate_entity_impact(client, db):
     assert body["target_name"] == "helper"
     assert body["total_impacted"] == 1
     assert body["direct_count"] == 1
-    assert body["impacted_nodes"][0]["id"] == data["ent1_id"]
-    assert body["impacted_nodes"][0]["depth"] == 1
+    assert body["safe_to_delete"] is False
+    assert body["summary"]
+    assert len(body["issues"]) >= 1
+    assert len(body["delete_checklist"]) >= 1
+    first_imp = body["impacted_nodes"][0]
+    assert first_imp["id"] == data["ent1_id"]
+    assert first_imp["depth"] == 1
+    assert first_imp["relation_type"] == "calls"
+    assert "Calls" in first_imp["reason"]
+    assert first_imp["chain"] == ["main", "helper"]
     assert "src/main.py" in body["affected_files"]
+
+    # Deleting entrypoint ent1 (main) has no upstream dependents and flags ent2 (helper) as newly orphaned
+    res_ent1 = client.post(f"/api/projects/{project_id}/entities/{data['ent1_id']}/impact", headers=headers)
+    assert res_ent1.status_code == 200
+    b1 = res_ent1.json()
+    assert b1["safe_to_delete"] is True
+    assert any(o["id"] == data["ent2_id"] and o["name"] == "helper" for o in b1["newly_orphaned"])
 
     # File-level impact simulation works too
     res_file = client.post(f"/api/projects/{project_id}/entities/file-{data['file1_id']}/impact", headers=headers)

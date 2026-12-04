@@ -4,7 +4,10 @@ from uuid import UUID
 import re
 from typing import List, Dict, Any, Set, Optional
 
-from packages.shared.models import Project, User, Repository, RepositorySnapshot, CodeEntity, CallRelationship, Dependency
+from packages.shared.models import (
+    Project, User, Repository, RepositorySnapshot, CodeEntity, CallRelationship, Dependency,
+    ApiEndpoint, DatabaseEntity, DatabaseReference, TestEntity, TestReference,
+)
 from apps.api.core.deps import get_db, get_current_user
 
 router = APIRouter()
@@ -585,12 +588,16 @@ def simulate_entity_impact(
         file_entities = db.query(CodeEntity).filter(CodeEntity.file_id == file_obj.id).all()
         seed_ids = [str(e.id) for e in file_entities]
     elif entity_id.startswith("folder-"):
-        folder_path = entity_id[len("folder-"):]
-        target_name = folder_path
-        folder_files = db.query(File).filter(
-            File.snapshot_id == snapshot.id,
-            File.path.startswith(folder_path + "/")
-        ).all()
+        folder_path = entity_id[len("folder-"):].strip("/")
+        is_root_group = folder_path == "__root_files__"
+        target_name = "(repository root)" if is_root_group else folder_path
+        if is_root_group:
+            folder_files = db.query(File).filter(File.snapshot_id == snapshot.id, ~File.path.contains("/")).all()
+        else:
+            folder_files = db.query(File).filter(
+                File.snapshot_id == snapshot.id,
+                File.path.startswith(folder_path + "/")
+            ).all()
         if not folder_files:
             raise HTTPException(status_code=404, detail="Folder not found")
         file_ids = [f.id for f in folder_files]
@@ -608,45 +615,119 @@ def simulate_entity_impact(
 
     calls = db.query(CallRelationship).filter(CallRelationship.snapshot_id == snapshot.id).all()
     deps = db.query(Dependency).filter(Dependency.snapshot_id == snapshot.id).all()
-    combined_edges = [
-        (str(c.caller_id), str(c.callee_id)) for c in calls if c.caller_id and c.callee_id
-    ] + [
+
+    call_edge_info: Dict[tuple, int] = {}
+    for c in calls:
+        if c.caller_id and c.callee_id:
+            pair = (str(c.caller_id), str(c.callee_id))
+            if pair not in call_edge_info or (c.line_number is not None and (call_edge_info[pair] or 0) == 0):
+                call_edge_info[pair] = c.line_number or 0
+
+    dep_edge_set: Set[tuple] = {
         (str(d.source_id), str(d.target_id)) for d in deps if d.source_id and d.target_id
-    ]
+    }
+
+    combined_edges = list(call_edge_info.keys()) + list(dep_edge_set)
 
     merged_depths: Dict[str, int] = {}
+    merged_parents: Dict[str, str] = {}
     seed_set = set(seed_ids)
     for sid in seed_ids:
         res = compute_blast_radius(sid, combined_edges, max_depth=max_depth)
+        parents_map = res.get("parents") or {}
         for nid, depth in res["depths"].items():
             if nid in seed_set:
                 continue
             if nid not in merged_depths or depth < merged_depths[nid]:
                 merged_depths[nid] = depth
+                if nid in parents_map:
+                    merged_parents[nid] = parents_map[nid]
 
-    impacted_uuids = [UUID(nid) for nid in merged_depths.keys()]
-    impacted_entities = (
-        db.query(CodeEntity, File.path)
+    all_snapshot_entities = (
+        db.query(CodeEntity, File)
         .outerjoin(File, CodeEntity.file_id == File.id)
-        .filter(CodeEntity.id.in_(impacted_uuids))
+        .filter(CodeEntity.snapshot_id == snapshot.id)
         .all()
-        if impacted_uuids
-        else []
     )
+    ent_by_str: Dict[str, CodeEntity] = {str(e.id): e for e, _ in all_snapshot_entities}
+    file_by_ent_str: Dict[str, Optional[File]] = {str(e.id): f for e, f in all_snapshot_entities}
 
-    impacted_nodes = sorted(
-        [
-            {
-                "id": str(ent.id),
-                "name": ent.name,
-                "type": ent.type,
-                "file_path": fpath or "",
-                "depth": merged_depths[str(ent.id)],
-            }
-            for ent, fpath in impacted_entities
-        ],
-        key=lambda x: (x["depth"], x["name"]),
-    )
+    def _display_node_name(eid: str) -> str:
+        e = ent_by_str.get(eid)
+        if not e:
+            return target_name
+        if e.type == "module":
+            f = file_by_ent_str.get(eid)
+            if f:
+                return f.path.split("/")[-1]
+        return e.name
+
+    def _build_chain(nid: str) -> List[str]:
+        chain = [_display_node_name(nid)]
+        cur = nid
+        guard = {nid}
+        while cur in merged_parents:
+            nxt = merged_parents[cur]
+            if nxt in guard:
+                break
+            guard.add(nxt)
+            if nxt in seed_set:
+                chain.append(target_name.split("/")[-1] if "/" in target_name else target_name)
+                break
+            chain.append(_display_node_name(nxt))
+            cur = nxt
+            if len(chain) >= 6:
+                break
+        return chain
+
+    impacted_nodes = []
+    direct_call_items = 0
+    direct_import_items = 0
+    for nid, depth in merged_depths.items():
+        ent_obj = ent_by_str.get(nid)
+        if not ent_obj:
+            continue
+        f_obj = file_by_ent_str.get(nid)
+        fpath = f_obj.path if f_obj else ""
+        parent_id = merged_parents.get(nid)
+        chain = _build_chain(nid)
+
+        line_no: Optional[int] = None
+        if depth == 1 and parent_id:
+            if (nid, parent_id) in call_edge_info:
+                rel_type = "calls"
+                raw_ln = call_edge_info[(nid, parent_id)]
+                line_no = raw_ln if raw_ln and raw_ln > 0 else None
+                direct_call_items += 1
+                parent_lbl = _display_node_name(parent_id)
+                reason = (
+                    f"Calls `{parent_lbl}` directly at line {line_no}"
+                    if line_no
+                    else f"Calls `{parent_lbl}` directly"
+                )
+            else:
+                rel_type = "imports"
+                direct_import_items += 1
+                parent_lbl = _display_node_name(parent_id)
+                reason = f"Imports `{parent_lbl}` directly — removing breaks module imports"
+        else:
+            rel_type = "chain"
+            via_name = _display_node_name(parent_id) if parent_id else target_name
+            reason = f"Depends indirectly via `{via_name}` ({depth} steps away)"
+
+        impacted_nodes.append({
+            "id": nid,
+            "name": ent_obj.name,
+            "type": ent_obj.type,
+            "file_path": fpath,
+            "depth": depth,
+            "relation_type": rel_type,
+            "line_number": line_no,
+            "reason": reason,
+            "chain": chain,
+        })
+
+    impacted_nodes.sort(key=lambda x: (x["depth"], x["name"]))
     affected_files = sorted({n["file_path"] for n in impacted_nodes if n["file_path"]})
     # Also map file node IDs for highlighting in the UI
     affected_file_objs = (
@@ -656,22 +737,219 @@ def simulate_entity_impact(
         if affected_files
         else []
     )
-    file_depths = {f"file-{fid}": 1 for (fid,) in affected_file_objs}
+    file_depths: Dict[str, int] = {}
+    for nid, depth in merged_depths.items():
+        f_obj = file_by_ent_str.get(nid)
+        if f_obj:
+            fk = f"file-{f_obj.id}"
+            if fk not in file_depths or depth < file_depths[fk]:
+                file_depths[fk] = depth
+    for (fid,) in affected_file_objs:
+        file_depths.setdefault(f"file-{fid}", 1)
+
+    seed_uuids = [UUID(sid) for sid in seed_set]
+    impacted_uuids = [UUID(nid) for nid in merged_depths.keys()]
+    all_scope_uuids = list(set(seed_uuids) | set(impacted_uuids))
+
+    # System-level impact: exposed API routes, DB entities/refs, tests, and newly orphaned downstream code
+    api_rows = (
+        db.query(ApiEndpoint).filter(ApiEndpoint.snapshot_id == snapshot.id, ApiEndpoint.entity_id.in_(all_scope_uuids)).all()
+        if all_scope_uuids
+        else []
+    )
+    api_routes_at_risk = [
+        {
+            "method": ep.method,
+            "route": ep.route,
+            "file_path": (file_by_ent_str.get(str(ep.entity_id)).path if file_by_ent_str.get(str(ep.entity_id)) else ""),
+            "scope": "direct" if ep.entity_id in seed_uuids or merged_depths.get(str(ep.entity_id)) == 1 else "indirect",
+        }
+        for ep in api_rows[:20]
+    ]
+
+    db_ent_rows = (
+        db.query(DatabaseEntity).filter(DatabaseEntity.snapshot_id == snapshot.id, DatabaseEntity.entity_id.in_(all_scope_uuids)).all()
+        if all_scope_uuids
+        else []
+    )
+    db_ref_rows = (
+        db.query(DatabaseReference).filter(DatabaseReference.snapshot_id == snapshot.id, DatabaseReference.entity_id.in_(all_scope_uuids)).all()
+        if all_scope_uuids
+        else []
+    )
+    database_effects = [
+        {
+            "name": de.name,
+            "kind": de.type,
+            "file_path": (file_by_ent_str.get(str(de.entity_id)).path if file_by_ent_str.get(str(de.entity_id)) else ""),
+        }
+        for de in db_ent_rows[:15]
+    ] + [
+        {
+            "name": _display_node_name(str(dr.entity_id)),
+            "kind": f"DB {dr.operation}",
+            "file_path": (file_by_ent_str.get(str(dr.entity_id)).path if file_by_ent_str.get(str(dr.entity_id)) else ""),
+        }
+        for dr in db_ref_rows[:15]
+    ]
+
+    test_refs = (
+        db.query(TestReference, TestEntity)
+        .join(TestEntity, TestReference.test_id == TestEntity.id)
+        .filter(TestReference.snapshot_id == snapshot.id, TestReference.target_entity_id.in_(all_scope_uuids))
+        .all()
+        if all_scope_uuids
+        else []
+    )
+    seen_test_names: Set[str] = set()
+    tests_affected = []
+    for _, te in test_refs:
+        te_str = str(te.entity_id)
+        tname = _display_node_name(te_str)
+        if tname not in seen_test_names:
+            seen_test_names.add(tname)
+            tf = file_by_ent_str.get(te_str)
+            tests_affected.append({"name": tname, "file_path": tf.path if tf else ""})
+    for n in impacted_nodes:
+        f_obj = file_by_ent_str.get(n["id"])
+        if f_obj and f_obj.is_test and n["name"] not in seen_test_names:
+            seen_test_names.add(n["name"])
+            tests_affected.append({"name": n["name"], "file_path": f_obj.path})
+
+    # Detect downstream nodes whose ONLY callers/importers belong to seed_set (newly orphaned if deleted)
+    inbound_by_target: Dict[str, Set[str]] = {}
+    outbound_from_seed: Set[str] = set()
+    for src, tgt in combined_edges:
+        if src != tgt:
+            inbound_by_target.setdefault(tgt, set()).add(src)
+            if src in seed_set and tgt not in seed_set:
+                outbound_from_seed.add(tgt)
+    newly_orphaned = []
+    for tgt_id in sorted(outbound_from_seed):
+        callers_of_tgt = inbound_by_target.get(tgt_id, set())
+        if callers_of_tgt and callers_of_tgt.issubset(seed_set):
+            oe = ent_by_str.get(tgt_id)
+            if oe:
+                of = file_by_ent_str.get(tgt_id)
+                newly_orphaned.append({
+                    "id": tgt_id,
+                    "name": _display_node_name(tgt_id),
+                    "type": oe.type,
+                    "file_path": of.path if of else "",
+                })
 
     direct_count = sum(1 for n in impacted_nodes if n["depth"] == 1)
     transitive_count = sum(1 for n in impacted_nodes if n["depth"] > 1)
     total = len(impacted_nodes)
 
+    issues: List[Dict[str, str]] = []
+    if direct_call_items > 0:
+        issues.append({
+            "severity": "critical",
+            "category": "broken_calls",
+            "title": f"{direct_call_items} Direct Call Breakage(s)",
+            "detail": f"{direct_call_items} component(s) directly call `{target_name}` and will throw runtime/compile errors unless refactored.",
+        })
+    if direct_import_items > 0:
+        issues.append({
+            "severity": "critical",
+            "category": "broken_imports",
+            "title": f"{direct_import_items} Broken Module Import(s)",
+            "detail": f"{direct_import_items} component(s) directly import from `{target_name}` and will fail with ImportError / ModuleNotFoundError.",
+        })
+    if transitive_count > 0:
+        issues.append({
+            "severity": "warning",
+            "category": "ripple",
+            "title": f"{transitive_count} Downstream Ripple Effect(s)",
+            "detail": f"{transitive_count} additional component(s) rely on direct callers through multi-step dependency chains.",
+        })
+    if api_routes_at_risk:
+        sample_routes = ", ".join(f"{r['method']} {r['route']}" for r in api_routes_at_risk[:3])
+        issues.append({
+            "severity": "critical",
+            "category": "api",
+            "title": f"{len(api_routes_at_risk)} API Endpoint(s) At Risk",
+            "detail": f"Public or internal HTTP endpoints affected: {sample_routes}.",
+        })
+    if database_effects:
+        issues.append({
+            "severity": "warning",
+            "category": "database",
+            "title": f"{len(database_effects)} Database Model/Operation Reference(s)",
+            "detail": "Database schema models or query operations are coupled to this execution path.",
+        })
+    if tests_affected:
+        issues.append({
+            "severity": "warning",
+            "category": "tests",
+            "title": f"{len(tests_affected)} Test(s) Require Update",
+            "detail": "Existing automated tests reference this node or its callers and may fail.",
+        })
+    if newly_orphaned:
+        sample_orphans = ", ".join(o["name"] for o in newly_orphaned[:3])
+        issues.append({
+            "severity": "info",
+            "category": "orphans",
+            "title": f"{len(newly_orphaned)} Newly Orphaned Helper(s)",
+            "detail": f"Removing `{target_name}` leaves unused downstream code: {sample_orphans}.",
+        })
+
+    safe_to_delete = total == 0 and len(api_routes_at_risk) == 0
+    if safe_to_delete and not issues:
+        issues.append({
+            "severity": "info",
+            "category": "safe",
+            "title": "No External Dependents Detected",
+            "detail": f"No other modules, callers, or API endpoints in this snapshot depend on `{target_name}`.",
+        })
+
+    if safe_to_delete:
+        summary = f"Safe to remove: `{target_name}` has no active upstream callers, imports, or API routes depending on it."
+        delete_checklist = [
+            f"Verify no dynamic string imports or external scripts invoke `{target_name}`.",
+            "Remove the node safely or run the test suite to confirm zero regressions.",
+        ]
+    else:
+        summary = (
+            f"Removing `{target_name}` affects {total} component(s) across {len(affected_files)} file(s)"
+            + (f" and {len(api_routes_at_risk)} API route(s)" if api_routes_at_risk else "")
+            + f" ({direct_count} direct breakage, {transitive_count} indirect ripple)."
+        )
+        delete_checklist = []
+        if direct_count > 0:
+            delete_checklist.append(
+                f"Update or remove imports/calls in the {direct_count} direct dependent component(s) first."
+            )
+        if api_routes_at_risk:
+            delete_checklist.append(
+                f"Check exposed API endpoints ({', '.join(r['route'] for r in api_routes_at_risk[:2])}) for broken handlers."
+            )
+        if newly_orphaned:
+            delete_checklist.append(
+                f"Clean up {len(newly_orphaned)} newly orphaned downstream helper(s) if no longer needed."
+            )
+        if not delete_checklist:
+            delete_checklist.append("Re-run project tests after removing or migrating references.")
+
     return {
         "target_id": entity_id,
         "target_name": target_name,
         "max_depth": max_depth,
-        "risk_level": classify_blast_risk(total),
+        "risk_level": "LOW" if safe_to_delete else classify_blast_risk(total),
+        "safe_to_delete": safe_to_delete,
+        "summary": summary,
         "total_impacted": total,
         "direct_count": direct_count,
         "transitive_count": transitive_count,
         "affected_files_count": len(affected_files),
         "affected_files": affected_files,
         "impacted_nodes": impacted_nodes,
+        "api_routes_at_risk": api_routes_at_risk,
+        "database_effects": database_effects[:20],
+        "tests_affected": tests_affected[:20],
+        "newly_orphaned": newly_orphaned[:20],
+        "issues": issues,
+        "delete_checklist": delete_checklist,
         "depths": {**merged_depths, **file_depths},
     }

@@ -81,7 +81,7 @@ const CustomNode = ({ data, selected }: any) => {
               impactDepth === 1 ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'
             }`}
           >
-            {impactDepth}h
+            {impactDepth === 1 ? 'DIRECT' : `STEP ${impactDepth}`}
           </span>
         ) : data.showHealth && !isFolder && !isFile ? (
           <span

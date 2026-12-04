@@ -3,12 +3,13 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
 import GraphSearch, { SearchItem } from '@/components/GraphSearch';
 import CodeViewer from '@/components/CodeViewer';
+import DeleteImpactModal, { ImpactReportData } from '@/components/DeleteImpactModal';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -405,8 +406,14 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   const [entityDetails, setEntityDetails] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'logic'>('overview');
   const [showHealth, setShowHealth] = useState(false);
-  const [impactReport, setImpactReport] = useState<any>(null);
+  const [impactReport, setImpactReport] = useState<ImpactReportData | null>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
+  const [removedRootIds, setRemovedRootIds] = useState<string[]>([]);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteImpactData, setDeleteImpactData] = useState<ImpactReportData | null>(null);
+  const [loadingDeleteImpact, setLoadingDeleteImpact] = useState(false);
+  const [showRemovedDrawer, setShowRemovedDrawer] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | 'file' | 'class' | 'function'>('all');
   const focusCounterRef = useRef(0);
   const activeEntityNodeRef = useRef<string | null>(null);
@@ -582,8 +589,96 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
 
   const hierarchyMeta = useMemo(() => buildHierarchyMeta(rawNodes, allEdges), [rawNodes, allEdges]);
 
+  const removedStorageKey = `codemap_removed_nodes_${params.id}`;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(removedStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setRemovedRootIds(parsed.filter((v): v is string => typeof v === 'string'));
+        }
+      }
+    } catch {
+      /* ignore malformed localStorage */
+    }
+  }, [removedStorageKey]);
+
+  useEffect(() => {
+    if (!rawNodes.length) return;
+    const validIds = new Set(rawNodes.map((n) => n.id));
+    setRemovedRootIds((prev) => {
+      const filtered = prev.filter((id) => validIds.has(id) && id !== 'project-root');
+      if (filtered.length !== prev.length) {
+        try {
+          localStorage.setItem(removedStorageKey, JSON.stringify(filtered));
+        } catch {
+          /* ignore */
+        }
+        return filtered;
+      }
+      return prev;
+    });
+  }, [rawNodes, removedStorageKey]);
+
+  const { hiddenByDeletionSet, brokenDepsByNodeId } = useMemo(() => {
+    const hidden = new Set<string>();
+    const queue = [...removedRootIds];
+    for (const id of queue) {
+      if (id !== 'project-root') hidden.add(id);
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const ch of hierarchyMeta.childrenOf[cur] || []) {
+        if (!hidden.has(ch)) {
+          hidden.add(ch);
+          queue.push(ch);
+        }
+      }
+    }
+
+    const broken: Record<string, { id: string; name: string; type: string; relation: string }[]> = {};
+    if (hidden.size > 0) {
+      const nodeMap = new Map(rawNodes.map((n) => [n.id, n]));
+      for (const e of allEdges) {
+        if (e.type !== 'call' && e.type !== 'dependency') continue;
+        if (hidden.has(e.source) || !hidden.has(e.target)) continue;
+        const tgtNode = nodeMap.get(e.target);
+        const targetInfo = {
+          id: e.target,
+          name: String(tgtNode?.data?.name || e.target),
+          type: String(tgtNode?.data?.type || 'entity'),
+          relation: e.type === 'dependency' ? 'imports' : 'calls',
+        };
+        let cur: string | undefined = e.source;
+        const guard = new Set<string>();
+        while (cur && !guard.has(cur)) {
+          guard.add(cur);
+          if (!hidden.has(cur) && cur !== 'project-root') {
+            const list = broken[cur] || [];
+            if (!list.some((x) => x.id === targetInfo.id)) {
+              list.push(targetInfo);
+              broken[cur] = list;
+            }
+          }
+          cur = hierarchyMeta.parentOf[cur];
+        }
+      }
+    }
+    return { hiddenByDeletionSet: hidden, brokenDepsByNodeId: broken };
+  }, [removedRootIds, hierarchyMeta, rawNodes, allEdges]);
+
+  const activeSearchItems = useMemo(
+    () => searchItems.filter((item) => !hiddenByDeletionSet.has(item.id)),
+    [searchItems, hiddenByDeletionSet]
+  );
+
   const visibleGraph = useMemo(() => {
-    if (!rawNodes.length) {
+    const liveNodes = hiddenByDeletionSet.size
+      ? rawNodes.filter((n) => !hiddenByDeletionSet.has(n.id))
+      : rawNodes;
+    if (!liveNodes.length) {
       return {
         layoutedNodes: [] as CanvasNode[],
         folderRegions: [] as FolderRegion[],
@@ -598,36 +693,36 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
 
     if (typeFilter === 'class' || typeFilter === 'function') {
       const kept = new Set<string>(['project-root']);
-      for (const n of rawNodes) {
+      for (const n of liveNodes) {
         if (n.data?.type === typeFilter) {
           typeMatchCount += 1;
           let cur: string | undefined = n.id;
           const guard = new Set<string>();
           while (cur && !guard.has(cur)) {
             guard.add(cur);
-            kept.add(cur);
+            if (!hiddenByDeletionSet.has(cur)) kept.add(cur);
             cur = hierarchyMeta.parentOf[cur];
           }
         }
       }
-      visibleRawNodes = rawNodes.filter((n) => kept.has(n.id));
+      visibleRawNodes = liveNodes.filter((n) => kept.has(n.id));
     } else if (typeFilter === 'file') {
       const kept = new Set<string>(['project-root']);
-      for (const n of rawNodes) {
+      for (const n of liveNodes) {
         if (n.data?.type === 'file') {
           typeMatchCount += 1;
           let cur: string | undefined = n.id;
           const guard = new Set<string>();
           while (cur && !guard.has(cur)) {
             guard.add(cur);
-            kept.add(cur);
+            if (!hiddenByDeletionSet.has(cur)) kept.add(cur);
             cur = hierarchyMeta.parentOf[cur];
           }
         }
       }
-      visibleRawNodes = rawNodes.filter((n) => kept.has(n.id));
+      visibleRawNodes = liveNodes.filter((n) => kept.has(n.id));
     } else {
-      visibleRawNodes = rawNodes.filter((n) => {
+      visibleRawNodes = liveNodes.filter((n) => {
         let cur = hierarchyMeta.parentOf[n.id];
         const guard = new Set<string>();
         while (cur && !guard.has(cur)) {
@@ -656,9 +751,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       ...n,
       data: {
         ...n.data,
-        hasChildren: typeFilter === 'all' && hierarchyMeta.hasExpandable(n.id),
+        hasChildren:
+          typeFilter === 'all' &&
+          (hierarchyMeta.childrenOf[n.id] || []).some((ch) => !hiddenByDeletionSet.has(ch)),
         isCollapsed: typeFilter === 'all' && collapsedIds.has(n.id),
-        hiddenCount: hierarchyMeta.descendantCountOf[n.id] || 0,
+        hiddenCount: (hierarchyMeta.childrenOf[n.id] || []).filter((ch) => !hiddenByDeletionSet.has(ch)).length,
       },
     }));
     return {
@@ -668,7 +765,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       visibleIds,
       typeMatchCount,
     };
-  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId, typeFilter]);
+  }, [rawNodes, allEdges, collapsedIds, hierarchyMeta, lastExpandedNodeId, typeFilter, hiddenByDeletionSet]);
 
   // Compute aggregated coupling (Ca/Ce), instability, normalized centrality (0..100),
   // and clear traffic-light Health grades for EVERY node (Folders, Files, Classes, Functions).
@@ -783,12 +880,13 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           healthBadge: hm?.healthBadge,
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
+          brokenByDeletion: Boolean(brokenDepsByNodeId[n.id]?.length),
           contextMuted: typeFilter !== 'all' && !matchesType,
           dimmed: Boolean(impactReport && !isTarget && typeof depth !== 'number'),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, typeFilter]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, typeFilter, brokenDepsByNodeId]);
 
   const healthCounts = useMemo(() => {
     const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
@@ -810,9 +908,11 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
     const depths = impactReport?.depths as Record<string, number> | undefined;
     const { visibleIds, edgeRoutes } = visibleGraph;
     const visibleAncestor = (id: string): string | null => {
+      if (hiddenByDeletionSet.has(id)) return null;
       let cur: string | undefined = id;
       const guard = new Set<string>();
       while (cur && !guard.has(cur)) {
+        if (hiddenByDeletionSet.has(cur)) return null;
         if (visibleIds.has(cur)) return cur;
         guard.add(cur);
         cur = hierarchyMeta.parentOf[cur];
@@ -907,7 +1007,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       });
     });
     return result;
-  }, [allEdges, showLayers, selectedNodeId, impactReport, visibleGraph, hierarchyMeta]);
+  }, [allEdges, showLayers, selectedNodeId, impactReport, visibleGraph, hierarchyMeta, hiddenByDeletionSet]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
     activeEntityNodeRef.current = nodeId;
@@ -1142,24 +1242,270 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
       : raw;
   }, [rawNodes, selectedNodeId, healthByNodeId]);
 
+  const deleteTargetInfo = useMemo(() => {
+    if (!deleteTargetId) {
+      return { name: '', type: 'entity', path: '', subtreeCount: 0 };
+    }
+    const targetNode = rawNodes.find((n) => n.id === deleteTargetId);
+    let subtreeCount = 0;
+    const seen = new Set<string>([deleteTargetId]);
+    const queue = [...(hierarchyMeta.childrenOf[deleteTargetId] || [])];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (seen.has(cur) || hiddenByDeletionSet.has(cur)) continue;
+      seen.add(cur);
+      subtreeCount += 1;
+      for (const ch of hierarchyMeta.childrenOf[cur] || []) {
+        queue.push(ch);
+      }
+    }
+    return {
+      name: String(targetNode?.data?.name || deleteTargetId),
+      type: String(targetNode?.data?.type || 'entity'),
+      path: String(targetNode?.data?.file_path || targetNode?.data?.path || ''),
+      subtreeCount,
+    };
+  }, [deleteTargetId, rawNodes, hierarchyMeta, hiddenByDeletionSet]);
+
+  const buildLocalImpactFallback = useCallback(
+    (nodeId: string): ImpactReportData => {
+      const nodeMap = new Map(rawNodes.map((n) => [n.id, n]));
+      const targetNode = nodeMap.get(nodeId);
+      const targetName = String(targetNode?.data?.name || nodeId);
+
+      const seedSet = new Set<string>([nodeId]);
+      const sq = [nodeId];
+      while (sq.length > 0) {
+        const cur = sq.shift()!;
+        for (const ch of hierarchyMeta.childrenOf[cur] || []) {
+          if (!seedSet.has(ch)) {
+            seedSet.add(ch);
+            sq.push(ch);
+          }
+        }
+      }
+
+      const reverseAdj = new Map<string, { id: string; rel: string }[]>();
+      for (const e of allEdges) {
+        if (e.type !== 'call' && e.type !== 'dependency') continue;
+        if (e.source === e.target) continue;
+        const arr = reverseAdj.get(e.target) || [];
+        arr.push({ id: e.source, rel: e.type === 'dependency' ? 'imports' : 'calls' });
+        reverseAdj.set(e.target, arr);
+      }
+
+      const depths: Record<string, number> = {};
+      const parents: Record<string, { id: string; rel: string }> = {};
+      const queue: { id: string; depth: number }[] = Array.from(seedSet).map((id) => ({ id, depth: 0 }));
+      const visited = new Set<string>(seedSet);
+      while (queue.length > 0) {
+        const { id, depth } = queue.shift()!;
+        if (depth >= 5) continue;
+        for (const inc of reverseAdj.get(id) || []) {
+          if (!visited.has(inc.id) && !hiddenByDeletionSet.has(inc.id)) {
+            visited.add(inc.id);
+            const nd = depth + 1;
+            depths[inc.id] = nd;
+            parents[inc.id] = { id, rel: inc.rel };
+            queue.push({ id: inc.id, depth: nd });
+          }
+        }
+      }
+
+      const impactedNodes = Object.entries(depths)
+        .filter(([id]) => {
+          const t = nodeMap.get(id)?.data?.type;
+          return t && t !== 'folder' && t !== 'root';
+        })
+        .map(([id, depth]) => {
+          const n = nodeMap.get(id);
+          const pInfo = parents[id];
+          const pName = String(nodeMap.get(pInfo?.id || '')?.data?.name || targetName);
+          const chain: string[] = [String(n?.data?.name || id)];
+          let cur = id;
+          const seen = new Set<string>([id]);
+          while (parents[cur] && chain.length < 6) {
+            const nxt = parents[cur].id;
+            if (seen.has(nxt)) break;
+            seen.add(nxt);
+            chain.push(seedSet.has(nxt) ? targetName : String(nodeMap.get(nxt)?.data?.name || nxt));
+            if (seedSet.has(nxt)) break;
+            cur = nxt;
+          }
+          return {
+            id,
+            name: String(n?.data?.name || id),
+            type: String(n?.data?.type || 'entity'),
+            file_path: String(n?.data?.full_path || ''),
+            depth,
+            relation_type: depth === 1 ? pInfo?.rel || 'calls' : 'chain',
+            reason:
+              depth === 1
+                ? pInfo?.rel === 'imports'
+                  ? `Imports \`${pName}\` directly — removing breaks module imports`
+                  : `Calls \`${pName}\` directly`
+                : `Depends indirectly via \`${pName}\` (${depth} steps away)`,
+            chain,
+          };
+        })
+        .sort((a, b) => a.depth - b.depth || a.name.localeCompare(b.name));
+
+      const directCount = impactedNodes.filter((n) => n.depth === 1).length;
+      const transCount = impactedNodes.filter((n) => n.depth >= 2).length;
+      const total = impactedNodes.length;
+      const files = Array.from(new Set(impactedNodes.map((n) => n.file_path).filter(Boolean)));
+      const safe = total === 0;
+      const riskLevel = total >= 15 ? 'CRITICAL' : total >= 6 ? 'HIGH' : total >= 2 ? 'MEDIUM' : 'LOW';
+
+      return {
+        target_id: nodeId,
+        target_name: targetName,
+        max_depth: 5,
+        risk_level: riskLevel,
+        safe_to_delete: safe,
+        summary: safe
+          ? `Safe to remove: \`${targetName}\` has no active upstream callers or imports depending on it.`
+          : `Removing \`${targetName}\` affects ${total} component(s) (${directCount} direct breakage, ${transCount} indirect ripple).`,
+        total_impacted: total,
+        direct_count: directCount,
+        transitive_count: transCount,
+        affected_files_count: files.length,
+        affected_files: files,
+        impacted_nodes: impactedNodes,
+        api_routes_at_risk: [],
+        database_effects: [],
+        tests_affected: [],
+        newly_orphaned: [],
+        issues: safe
+          ? [
+              {
+                severity: 'info',
+                category: 'safe',
+                title: 'No External Dependents Detected',
+                detail: `No other modules or callers depend on \`${targetName}\`.`,
+              },
+            ]
+          : [
+              {
+                severity: directCount > 0 ? 'critical' : 'warning',
+                category: 'broken_calls',
+                title: `${directCount} Direct Dependent(s), ${transCount} Ripple`,
+                detail: 'Direct callers or importers will break unless refactored before removal.',
+              },
+            ],
+        delete_checklist: safe
+          ? [`Verify no dynamic imports reference \`${targetName}\` before removing.`]
+          : [`Refactor or update the ${directCount} direct dependent(s) first.`],
+        depths,
+      };
+    },
+    [rawNodes, allEdges, hierarchyMeta, hiddenByDeletionSet]
+  );
+
+  const fetchImpactReport = useCallback(
+    async (nodeId: string): Promise<ImpactReportData> => {
+      if (nodeId === 'folder-__root_files__' || nodeId === 'project-root') {
+        return buildLocalImpactFallback(nodeId);
+      }
+      const token = localStorage.getItem('token');
+      try {
+        const res = await fetch(
+          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/entities/${nodeId}/impact?max_depth=5`,
+          { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          return await res.json();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+      return buildLocalImpactFallback(nodeId);
+    },
+    [params.id, buildLocalImpactFallback]
+  );
+
   const runImpactSimulation = useCallback(async () => {
     if (!selectedNodeId) return;
     setSimulatingImpact(true);
-    const token = localStorage.getItem('token');
     try {
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${params.id}/entities/${selectedNodeId}/impact?max_depth=5`,
-        { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (res.ok) {
-        setImpactReport(await res.json());
-      }
-    } catch (e) {
-      console.error(e);
+      const data = await fetchImpactReport(selectedNodeId);
+      setImpactReport(data);
     } finally {
       setSimulatingImpact(false);
     }
-  }, [params.id, selectedNodeId]);
+  }, [selectedNodeId, fetchImpactReport]);
+
+  const openDeleteReview = useCallback(
+    async (nodeId: string) => {
+      if (!nodeId || nodeId === 'project-root') return;
+      setDeleteTargetId(nodeId);
+      setDeleteModalOpen(true);
+      if (impactReport && impactReport.target_id === nodeId) {
+        setDeleteImpactData(impactReport);
+        setLoadingDeleteImpact(false);
+        return;
+      }
+      setLoadingDeleteImpact(true);
+      setDeleteImpactData(null);
+      try {
+        const data = await fetchImpactReport(nodeId);
+        setDeleteImpactData(data);
+      } finally {
+        setLoadingDeleteImpact(false);
+      }
+    },
+    [impactReport, fetchImpactReport]
+  );
+
+  const persistRemovedIds = useCallback(
+    (nextIds: string[]) => {
+      setRemovedRootIds(nextIds);
+      try {
+        localStorage.setItem(removedStorageKey, JSON.stringify(nextIds));
+      } catch {
+        /* ignore */
+      }
+    },
+    [removedStorageKey]
+  );
+
+  const confirmDeleteNode = useCallback(() => {
+    if (!deleteTargetId || deleteTargetId === 'project-root') return;
+    const nextIds = removedRootIds.includes(deleteTargetId)
+      ? removedRootIds
+      : [...removedRootIds, deleteTargetId];
+    persistRemovedIds(nextIds);
+    setDeleteModalOpen(false);
+    if (selectedNodeId === deleteTargetId) {
+      setSelectedNodeId(null);
+      setEntityDetails(null);
+    }
+    if (impactReport?.target_id === deleteTargetId) {
+      setImpactReport(null);
+    }
+    setDeleteTargetId(null);
+    clearDragState();
+  }, [deleteTargetId, removedRootIds, persistRemovedIds, selectedNodeId, impactReport, clearDragState]);
+
+  const handleUndoRemove = useCallback(() => {
+    if (removedRootIds.length === 0) return;
+    persistRemovedIds(removedRootIds.slice(0, -1));
+    clearDragState();
+  }, [removedRootIds, persistRemovedIds, clearDragState]);
+
+  const handleRestoreNode = useCallback(
+    (nodeId: string) => {
+      persistRemovedIds(removedRootIds.filter((id) => id !== nodeId));
+      clearDragState();
+    },
+    [removedRootIds, persistRemovedIds, clearDragState]
+  );
+
+  const handleRestoreAll = useCallback(() => {
+    persistRemovedIds([]);
+    setShowRemovedDrawer(false);
+    clearDragState();
+  }, [persistRemovedIds, clearDragState]);
 
   const exportDiagram = useCallback((format: 'mermaid' | 'json') => {
     const safeId = (id: string) => id.replace(/[^A-Za-z0-9_]/g, '_');
@@ -1241,7 +1587,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
   return (
     <div className="h-screen bg-transparent flex flex-col font-sans text-gray-200 overflow-hidden relative">
             
-      <header className="px-5 py-3 border-b border-white/10 bg-slate-950/95 z-10 flex justify-between items-center relative">
+      <header className="px-5 py-3 border-b border-white/10 bg-slate-950/95 z-40 flex justify-between items-center relative">
         <div className="flex items-center gap-4">
           <div className="w-9 h-9 bg-indigo-600 rounded-lg flex items-center justify-center">
             <Network size={18} className="text-white" />
@@ -1252,7 +1598,7 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
           </div>
         </div>
         <div className="flex-1 flex justify-center px-6">
-          <GraphSearch items={searchItems} onPick={focusNode} projectId={params.id} />
+          <GraphSearch items={activeSearchItems} onPick={focusNode} projectId={params.id} />
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -1360,6 +1706,64 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                 <Undo2 size={12} /> Undo
               </button>
             )}
+            {removedRootIds.length > 0 && (
+              <div className="relative flex items-center gap-1">
+                <button
+                  onClick={() => setShowRemovedDrawer((v) => !v)}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-orange-500/45 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 transition"
+                  title="Inspect or restore removed architecture nodes"
+                >
+                  <RotateCcw size={12} /> Removed ({removedRootIds.length})
+                </button>
+                {showRemovedDrawer && (
+                  <div className="absolute top-9 right-0 w-72 bg-gray-950/95 border border-gray-800 rounded-xl shadow-2xl p-3 z-30 space-y-2 backdrop-blur-xl">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-gray-800/80">
+                      <span className="text-[11px] font-semibold text-gray-200">
+                        Removed From Map ({removedRootIds.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={handleUndoRemove}
+                          className="px-2 py-0.5 rounded bg-gray-900 hover:bg-gray-800 text-[10px] text-gray-200 border border-gray-700/80 transition"
+                        >
+                          Undo Last
+                        </button>
+                        <button
+                          onClick={handleRestoreAll}
+                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-[10px] text-emerald-300 border border-emerald-500/35 transition"
+                        >
+                          Restore All
+                        </button>
+                      </div>
+                    </div>
+                    <ul className="max-h-48 overflow-y-auto space-y-1 custom-scrollbar">
+                      {removedRootIds.map((id) => {
+                        const rNode = rawNodes.find((n) => n.id === id);
+                        const label = String(rNode?.data?.name || id);
+                        const rType = String(rNode?.data?.type || 'entity');
+                        return (
+                          <li
+                            key={id}
+                            className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-gray-900/70 border border-gray-800/70"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-mono text-gray-200 truncate">{label}</div>
+                              <div className="text-[9px] uppercase tracking-wider text-gray-500">{rType}</div>
+                            </div>
+                            <button
+                              onClick={() => handleRestoreNode(id)}
+                              className="shrink-0 px-2 py-0.5 rounded text-[10px] font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-400/35 hover:bg-indigo-500/30 transition"
+                            >
+                              Restore
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
             {impactReport && (
               <button
                 onClick={() => setImpactReport(null)}
@@ -1390,8 +1794,20 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             </div>
           )}
 
-          {!showHealth && (showLayers.call || showLayers.dependency || typeFilter !== 'all') && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2.5 bg-gray-950/90 border border-gray-800 rounded-full px-3.5 py-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md">
+          {!showHealth && (showLayers.call || showLayers.dependency || typeFilter !== 'all' || Boolean(impactReport)) && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center gap-2.5 bg-gray-950/90 border border-gray-800 rounded-full px-3.5 py-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md">
+              {impactReport && (
+                <span className="flex items-center gap-2 pr-1 border-r border-gray-800">
+                  <span className="inline-flex items-center gap-1 font-semibold text-rose-300">
+                    <span className="w-2 h-2 rounded-full bg-rose-500" />
+                    DIRECT = calls/imports target directly
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <span className="w-2 h-2 rounded-full bg-amber-400" />
+                    STEP 2+ = ripple effect through callers
+                  </span>
+                </span>
+              )}
               {typeFilter !== 'all' && (
                 <span>
                   {visibleGraph.typeMatchCount > 0 ? (
@@ -1446,7 +1862,16 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                     {entityDetails ? entityDetails.name : 'Analyzing...'}
                   </h2>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  {selectedNodeId && selectedNodeId !== 'project-root' && (
+                    <button
+                      onClick={() => openDeleteReview(selectedNodeId)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition"
+                      title="Analyze system impact and remove this node from the architecture map"
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       focusCounterRef.current += 1;
@@ -1539,55 +1964,257 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
                           )}
                         </div>
 
+                        {selectedNodeId && (brokenDepsByNodeId[selectedNodeId]?.length ?? 0) > 0 && (
+                          <div className="p-3.5 rounded-xl bg-orange-950/35 border border-orange-500/45 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-orange-200 flex items-center gap-1.5">
+                                <AlertTriangle size={14} className="text-orange-400 shrink-0" />
+                                Broken Dependencies ({brokenDepsByNodeId[selectedNodeId].length})
+                              </span>
+                              <button
+                                onClick={handleRestoreAll}
+                                className="px-2 py-0.5 rounded text-[10px] font-medium bg-orange-500/20 text-orange-200 border border-orange-400/40 hover:bg-orange-500/30 transition"
+                              >
+                                Restore All
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-orange-100/80 leading-relaxed">
+                              This node still depends on items you removed from the map. Removing those without updating this code will cause import or runtime errors:
+                            </p>
+                            <div className="space-y-1">
+                              {brokenDepsByNodeId[selectedNodeId].map((b) => (
+                                <div
+                                  key={b.id}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gray-950/60 border border-orange-500/25 text-[11px]"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="text-orange-300 font-semibold mr-1.5 uppercase text-[10px]">
+                                      {b.relation}
+                                    </span>
+                                    <span className="font-mono text-gray-200 truncate">{b.name}</span>
+                                  </div>
+                                  {removedRootIds.includes(b.id) && (
+                                    <button
+                                      onClick={() => handleRestoreNode(b.id)}
+                                      className="shrink-0 px-2 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/30 transition"
+                                    >
+                                      Restore
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         {selectedNodeId !== 'project-root' && (
                         <div className="bg-gray-900/50 p-4 rounded-xl border border-gray-800/80 space-y-3">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2">
                             <div>
                               <h4 className="text-xs font-semibold text-white flex items-center gap-1.5">
-                                <Flame size={14} className="text-rose-400" /> Blast Radius Simulator
+                                <Flame size={14} className="text-rose-400" /> Impact & Deletion Analyzer
                               </h4>
-                              <p className="text-[11px] text-gray-400 mt-0.5">See all upstream components affected by editing this node.</p>
+                              <p className="text-[11px] text-gray-400 mt-0.5 leading-relaxed">
+                                Traces direct callers and downstream chain reactions before you edit or delete this node.
+                              </p>
                             </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
                             <button
                               onClick={runImpactSimulation}
                               disabled={simulatingImpact}
-                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 transition disabled:opacity-50 shrink-0"
+                              className="flex-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 hover:bg-indigo-500/30 transition disabled:opacity-50"
                             >
-                              {simulatingImpact ? 'Simulating…' : 'Simulate Impact'}
+                              {simulatingImpact ? 'Tracing Dependencies…' : 'Analyze Impact'}
+                            </button>
+                            <button
+                              onClick={() => selectedNodeId && openDeleteReview(selectedNodeId)}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 transition shrink-0"
+                            >
+                              <Trash2 size={12} /> Review Delete
                             </button>
                           </div>
 
                           {impactReport && (
-                            <div className="pt-2 border-t border-gray-800/80 space-y-2.5">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="text-gray-300">
-                                  Impacted: <strong className="text-white">{impactReport.total_impacted}</strong> nodes across{' '}
-                                  <strong className="text-white">{impactReport.affected_files_count}</strong> files
-                                </span>
+                            <div className="pt-2.5 border-t border-gray-800/80 space-y-3">
+                              {impactReport.target_id !== selectedNodeId && (
+                                <div className="px-2.5 py-1.5 rounded-lg bg-indigo-950/40 border border-indigo-500/30 text-[11px] text-indigo-200 flex items-center justify-between gap-2">
+                                  <span className="truncate">
+                                    Map overlay active for <strong className="font-mono">{impactReport.target_name}</strong>
+                                  </span>
+                                  <button
+                                    onClick={() => focusNode(impactReport.target_id)}
+                                    className="shrink-0 text-[10px] underline hover:text-white"
+                                  >
+                                    Inspect
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2">
                                 <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    impactReport.risk_level === 'CRITICAL' || impactReport.risk_level === 'HIGH'
-                                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                                    impactReport.safe_to_delete
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      : impactReport.risk_level === 'CRITICAL' || impactReport.risk_level === 'HIGH'
+                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                                   }`}
                                 >
-                                  {impactReport.risk_level} RISK
+                                  {impactReport.safe_to_delete ? (
+                                    <CheckCircle2 size={12} />
+                                  ) : (
+                                    <ShieldAlert size={12} />
+                                  )}
+                                  {impactReport.safe_to_delete
+                                    ? 'SAFE TO REMOVE'
+                                    : `${impactReport.risk_level} BREAKAGE RISK`}
                                 </span>
+                                <button
+                                  onClick={() => openDeleteReview(impactReport.target_id)}
+                                  className="text-[11px] text-rose-300 hover:text-rose-200 font-medium underline underline-offset-2"
+                                >
+                                  Full Deletion Check →
+                                </button>
                               </div>
-                              {impactReport.impacted_nodes?.length > 0 && (
-                                <ul className="max-h-36 overflow-y-auto space-y-1 text-xs custom-scrollbar">
-                                  {impactReport.impacted_nodes.map((imp: any) => (
-                                    <li key={imp.id}>
-                                      <button
-                                        onClick={() => focusNode(imp.id)}
-                                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-gray-950/60 hover:bg-gray-800/80 text-left transition"
-                                      >
-                                        <span className="font-mono text-gray-200 truncate">{imp.name}</span>
-                                        <span className="text-[10px] text-rose-300 shrink-0 ml-2">{imp.depth} hop{imp.depth > 1 ? 's' : ''}</span>
-                                      </button>
-                                    </li>
+
+                              {impactReport.summary && (
+                                <p className="text-[11px] text-slate-300 leading-relaxed bg-gray-950/60 p-2.5 rounded-lg border border-gray-800/80">
+                                  {impactReport.summary}
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-4 gap-1.5 text-center">
+                                <div className="bg-gray-950/70 border border-rose-500/30 rounded-lg py-1.5 px-1">
+                                  <div className="text-sm font-bold text-rose-300">{impactReport.direct_count}</div>
+                                  <div className="text-[9px] uppercase tracking-wider text-gray-400">Direct</div>
+                                </div>
+                                <div className="bg-gray-950/70 border border-amber-500/30 rounded-lg py-1.5 px-1">
+                                  <div className="text-sm font-bold text-amber-300">{impactReport.transitive_count}</div>
+                                  <div className="text-[9px] uppercase tracking-wider text-gray-400">Ripple</div>
+                                </div>
+                                <div className="bg-gray-950/70 border border-indigo-500/30 rounded-lg py-1.5 px-1">
+                                  <div className="text-sm font-bold text-indigo-300">{impactReport.affected_files_count}</div>
+                                  <div className="text-[9px] uppercase tracking-wider text-gray-400">Files</div>
+                                </div>
+                                <div className="bg-gray-950/70 border border-cyan-500/30 rounded-lg py-1.5 px-1">
+                                  <div className="text-sm font-bold text-cyan-300">
+                                    {(impactReport.api_routes_at_risk?.length || 0) +
+                                      (impactReport.database_effects?.length || 0) +
+                                      (impactReport.tests_affected?.length || 0)}
+                                  </div>
+                                  <div className="text-[9px] uppercase tracking-wider text-gray-400">Routes/DB</div>
+                                </div>
+                              </div>
+
+                              {((impactReport.api_routes_at_risk?.length ?? 0) > 0 ||
+                                (impactReport.issues?.length ?? 0) > 0) && (
+                                <div className="space-y-1.5">
+                                  {impactReport.api_routes_at_risk && impactReport.api_routes_at_risk.length > 0 && (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-[10px] text-cyan-300 font-semibold flex items-center gap-1">
+                                        <Globe size={11} /> Endpoints:
+                                      </span>
+                                      {impactReport.api_routes_at_risk.slice(0, 3).map((ep, idx) => (
+                                        <span
+                                          key={`${ep.method}-${ep.route}-${idx}`}
+                                          className="px-1.5 py-0.5 rounded bg-cyan-950/50 border border-cyan-500/30 text-[10px] font-mono text-cyan-200"
+                                        >
+                                          {ep.method} {ep.route}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {impactReport.issues?.slice(0, 2).map((iss, idx) => (
+                                    <div
+                                      key={`${iss.category}-${idx}`}
+                                      className={`p-2 rounded-lg border text-[11px] ${
+                                        iss.severity === 'critical'
+                                          ? 'bg-rose-950/35 border-rose-500/35 text-rose-200'
+                                          : 'bg-amber-950/30 border-amber-500/30 text-amber-200'
+                                      }`}
+                                    >
+                                      <div className="font-semibold">{iss.title}</div>
+                                      <div className="text-[10px] opacity-85 mt-0.5 leading-snug">{iss.detail}</div>
+                                    </div>
                                   ))}
-                                </ul>
+                                </div>
+                              )}
+
+                              {impactReport.impacted_nodes?.length > 0 ? (
+                                <div className="space-y-2 max-h-60 overflow-y-auto custom-scrollbar pr-0.5">
+                                  {impactReport.impacted_nodes.filter((n) => n.depth === 1).length > 0 && (
+                                    <div className="space-y-1">
+                                      <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center justify-between">
+                                        <span>Breaks Directly (Direct Dependents)</span>
+                                        <span>{impactReport.impacted_nodes.filter((n) => n.depth === 1).length}</span>
+                                      </div>
+                                      {impactReport.impacted_nodes
+                                        .filter((n) => n.depth === 1)
+                                        .map((imp) => (
+                                          <button
+                                            key={imp.id}
+                                            onClick={() => focusNode(imp.id)}
+                                            className="w-full p-2 rounded-lg bg-gray-950/70 hover:bg-gray-800/80 border border-rose-500/25 text-left transition space-y-1"
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="font-mono text-xs text-gray-100 truncate">{imp.name}</span>
+                                              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold shrink-0">
+                                                DIRECT
+                                              </span>
+                                            </div>
+                                            {imp.reason && (
+                                              <div className="text-[10px] text-rose-200/85 truncate">{imp.reason}</div>
+                                            )}
+                                            {imp.file_path && (
+                                              <div className="text-[10px] font-mono text-gray-500 truncate">{imp.file_path}</div>
+                                            )}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  )}
+
+                                  {impactReport.impacted_nodes.filter((n) => n.depth >= 2).length > 0 && (
+                                    <div className="space-y-1">
+                                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center justify-between">
+                                        <span>Indirect Ripple (Chain Reaction)</span>
+                                        <span>{impactReport.impacted_nodes.filter((n) => n.depth >= 2).length}</span>
+                                      </div>
+                                      {impactReport.impacted_nodes
+                                        .filter((n) => n.depth >= 2)
+                                        .map((imp) => (
+                                          <button
+                                            key={imp.id}
+                                            onClick={() => focusNode(imp.id)}
+                                            className="w-full p-2 rounded-lg bg-gray-950/65 hover:bg-gray-800/80 border border-amber-500/20 text-left transition space-y-1"
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="font-mono text-xs text-gray-100 truncate">{imp.name}</span>
+                                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[9px] font-bold shrink-0">
+                                                STEP {imp.depth}
+                                              </span>
+                                            </div>
+                                            {imp.chain && imp.chain.length > 1 && (
+                                              <div className="flex items-center flex-wrap gap-1 text-[10px] text-gray-400 font-mono">
+                                                {imp.chain.map((seg, i) => (
+                                                  <span key={`${imp.id}-seg-${i}`} className="inline-flex items-center gap-1">
+                                                    {i > 0 && <ArrowRight size={10} className="text-amber-400/70 shrink-0" />}
+                                                    <span className={i === 0 ? 'text-gray-200' : 'text-gray-400'}>{seg}</span>
+                                                  </span>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-center gap-2">
+                                  <CheckCircle2 size={14} className="shrink-0 text-emerald-400" />
+                                  No incoming callers or imports found. Removing this node looks safe.
+                                </div>
                               )}
                             </div>
                           )}
@@ -1678,6 +2305,36 @@ export default function ArchitecturePage({ params }: { params: { id: string } })
             </motion.div>
           )}
         </AnimatePresence>
+
+        <DeleteImpactModal
+          isOpen={deleteModalOpen}
+          nodeName={deleteTargetInfo.name}
+          nodeType={deleteTargetInfo.type}
+          nodePath={deleteTargetInfo.path}
+          subtreeCount={deleteTargetInfo.subtreeCount}
+          loading={loadingDeleteImpact}
+          report={deleteImpactData}
+          onClose={() => {
+            setDeleteModalOpen(false);
+            setDeleteTargetId(null);
+          }}
+          onConfirmDelete={confirmDeleteNode}
+          onAskAi={() => {
+            const name = deleteTargetInfo.name || 'this node';
+            const total = deleteImpactData?.total_impacted ?? 0;
+            const summary = deleteImpactData?.summary || '';
+            setDeleteModalOpen(false);
+            focusCounterRef.current += 1;
+            setAiPromptRequest({
+              text: `Create a safe step-by-step refactoring and deletion plan for "${name}" (${deleteTargetInfo.type}${deleteTargetInfo.path ? ` in ${deleteTargetInfo.path}` : ''}). It currently affects ${total} dependent nodes. ${summary}`,
+              nonce: focusCounterRef.current,
+            });
+          }}
+          onFocusNode={(nodeId) => {
+            setDeleteModalOpen(false);
+            focusNode(nodeId);
+          }}
+        />
 
         <ChatWidget
           projectId={params.id}
