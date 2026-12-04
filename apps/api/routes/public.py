@@ -27,6 +27,7 @@ from packages.shared.ai.retriever import (
     synthesize_architecture_fallback,
 )
 from packages.shared.demo_seed import DEMO_SHARE_TOKEN, ensure_demo_project
+from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from packages.shared.models import Project, Repository, RepositorySnapshot
 
 router = APIRouter()
@@ -123,6 +124,23 @@ def simulate_shared_entity_impact(
 ) -> Dict[str, Any]:
     project = resolve_public_project(token, db)
     return build_entity_impact_payload(db, project, entity_id, max_depth=max_depth)
+
+
+@router.get("/share/{token}/flows")
+def get_shared_project_flows(token: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return list_project_flows(db, project)
+
+
+@router.get("/share/{token}/flows/trace")
+def trace_shared_project_flow(
+    token: str,
+    entity_id: str = Query(..., min_length=1),
+    max_depth: int = Query(default=6, ge=1, le=12),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return trace_execution_flow(db, project, entity_id=entity_id, max_depth=max_depth)
 
 
 @router.get("/share/{token}/search")

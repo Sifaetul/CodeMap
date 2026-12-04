@@ -15,6 +15,7 @@ export type CanvasNode = {
     contextMuted?: boolean;
     showHealth?: boolean;
     impactDepth?: number | null;
+    flowStep?: number | null;
     brokenByDeletion?: boolean;
     instability?: number;
     pagerank?: number;
@@ -1609,6 +1610,7 @@ export default function ArchitectureCanvas({
         const isNewlyPopped =
           showExpandGlow && (n.id === activeAnim!.highlightParentId || activeAnim!.highlightChildIds.has(n.id));
         const impactDepth = typeof data.impactDepth === 'number' ? data.impactDepth : null;
+        const flowStep = typeof data.flowStep === 'number' ? data.flowStep : null;
         const instability = typeof data.instability === 'number' ? data.instability : 0;
         const pagerank = typeof data.pagerank === 'number' ? data.pagerank : 0;
         const healthGrade = data.healthGrade;
@@ -1647,6 +1649,11 @@ export default function ArchitectureCanvas({
           borderW = 2;
           auraColor = 'rgba(251, 191, 36, 0.28)';
           auraWidth = 5;
+        } else if (flowStep !== null) {
+          borderColor = '#22d3ee';
+          borderW = 2.25;
+          auraColor = 'rgba(34, 211, 238, 0.36)';
+          auraWidth = 6;
         } else if (data.brokenByDeletion) {
           borderColor = '#fb923c';
           borderW = 2.1;
@@ -1675,11 +1682,13 @@ export default function ArchitectureCanvas({
         }
 
         const accentRibbonColor =
-          data.brokenByDeletion && !isSelected && impactDepth === null
-            ? '#fb923c'
-            : healthAccent && !isSelected && impactDepth === null
-              ? healthAccent
-              : palette.c2;
+          flowStep !== null && !isSelected && impactDepth === null
+            ? '#06b6d4'
+            : data.brokenByDeletion && !isSelected && impactDepth === null
+              ? '#fb923c'
+              : healthAccent && !isSelected && impactDepth === null
+                ? healthAccent
+                : palette.c2;
 
         ctx.save();
         if (data.dimmed) ctx.globalAlpha = 0.28;
@@ -1955,6 +1964,21 @@ export default function ArchitectureCanvas({
           ctx.textBaseline = 'middle';
           ctx.textAlign = 'center';
           ctx.fillText(impactLabel, nx + nw - pillW / 2 - 8, ny + 18.5);
+          ctx.textAlign = 'left';
+        } else if (flowStep !== null) {
+          const flowLabel = `FLOW #${flowStep}`;
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+          const fPillW = Math.max(48, ctx.measureText(flowLabel).width + 12);
+          drawRoundRectPath(ctx, nx + nw - fPillW - 8, ny + 10, fPillW, 17, 5);
+          ctx.fillStyle = 'rgba(6, 182, 212, 0.26)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = '#67e8f9';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'center';
+          ctx.fillText(flowLabel, nx + nw - fPillW / 2 - 8, ny + 18.5);
           ctx.textAlign = 'left';
         } else if (data.brokenByDeletion) {
           const brokenLabel = 'BROKEN REF';

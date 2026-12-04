@@ -8,6 +8,7 @@ from packages.shared.models import (
     Project, User, Repository, RepositorySnapshot, CodeEntity, CallRelationship, Dependency,
     ApiEndpoint, DatabaseEntity, DatabaseReference, TestEntity, TestReference,
 )
+from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from apps.api.core.deps import get_db, get_current_user
 
 router = APIRouter()
@@ -969,3 +970,31 @@ def build_entity_impact_payload(
         "delete_checklist": delete_checklist,
         "depths": {**merged_depths, **file_depths},
     }
+
+
+@router.get("/{project_id}/flows")
+def get_project_flows(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """List HTTP endpoints and entrypoint functions available for request flow tracing."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return list_project_flows(db, project)
+
+
+@router.get("/{project_id}/flows/trace")
+def trace_project_flow(
+    project_id: UUID,
+    entity_id: str = Query(..., min_length=1),
+    max_depth: int = Query(default=6, ge=1, le=12),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Trace an end-to-end execution path forward from an endpoint handler or code entity."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return trace_execution_flow(db, project, entity_id=entity_id, max_depth=max_depth)

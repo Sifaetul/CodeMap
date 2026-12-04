@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock } from 'lucide-react';
+import { Activity, Code, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, ShieldAlert, CheckCircle2, Share2, Lock, Route } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -12,6 +12,7 @@ import GraphSearch, { SearchItem } from '@/components/GraphSearch';
 import CodeViewer from '@/components/CodeViewer';
 import DeleteImpactModal, { ImpactReportData } from '@/components/DeleteImpactModal';
 import ShareProjectModal from '@/components/ShareProjectModal';
+import FlowTracerDrawer, { FlowEndpointItem, FlowSuggestedEntry, FlowTraceData } from '@/components/FlowTracerDrawer';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -425,6 +426,13 @@ export default function ArchitectureMapView({
   const [entityDetails, setEntityDetails] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'logic'>('overview');
   const [showHealth, setShowHealth] = useState(false);
+  const [showFlowDrawer, setShowFlowDrawer] = useState(false);
+  const [flowEndpoints, setFlowEndpoints] = useState<FlowEndpointItem[]>([]);
+  const [flowSuggestions, setFlowSuggestions] = useState<FlowSuggestedEntry[]>([]);
+  const [flowsLoaded, setFlowsLoaded] = useState(false);
+  const [loadingFlows, setLoadingFlows] = useState(false);
+  const [tracingFlow, setTracingFlow] = useState(false);
+  const [activeFlowTrace, setActiveFlowTrace] = useState<FlowTraceData | null>(null);
   const [impactReport, setImpactReport] = useState<ImpactReportData | null>(null);
   const [simulatingImpact, setSimulatingImpact] = useState(false);
   const [removedRootIds, setRemovedRootIds] = useState<string[]>([]);
@@ -897,8 +905,10 @@ export default function ArchitectureMapView({
 
   const renderedNodes = useMemo(() => {
     const depths = impactReport?.depths as Record<string, number> | undefined;
+    const flowDepths = activeFlowTrace?.depths as Record<string, number> | undefined;
     return visibleGraph.layoutedNodes.map((n) => {
       const depth = depths ? depths[n.id] : undefined;
+      const flowStep = flowDepths ? flowDepths[n.id] : undefined;
       const isTarget = impactReport && n.id === impactReport.target_id;
       const matchesType = typeFilter === 'all' || n.data?.type === typeFilter;
       const basePos = dragState.manual[n.id] || n.position;
@@ -916,13 +926,17 @@ export default function ArchitectureMapView({
           healthBadge: hm?.healthBadge,
           showHealth,
           impactDepth: typeof depth === 'number' ? depth : null,
+          flowStep: typeof flowStep === 'number' ? flowStep : null,
           brokenByDeletion: Boolean(brokenDepsByNodeId[n.id]?.length),
           contextMuted: typeFilter !== 'all' && !matchesType,
-          dimmed: Boolean(impactReport && !isTarget && typeof depth !== 'number'),
+          dimmed: Boolean(
+            (impactReport && !isTarget && typeof depth !== 'number') ||
+              (activeFlowTrace && typeof flowStep !== 'number')
+          ),
         },
       };
     });
-  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, typeFilter, brokenDepsByNodeId]);
+  }, [visibleGraph.layoutedNodes, dragState.manual, healthByNodeId, showHealth, impactReport, activeFlowTrace, typeFilter, brokenDepsByNodeId]);
 
   const healthCounts = useMemo(() => {
     const counts = { critical: 0, hotspot: 0, healthy: 0, isolated: 0 };
@@ -956,9 +970,24 @@ export default function ArchitectureMapView({
       return null;
     };
 
+    const flowEdgePairs = new Set<string>();
+    const flowEdgeList: { source: string; target: string; type: string }[] = [];
+    if (activeFlowTrace?.edges) {
+      for (const fe of activeFlowTrace.edges) {
+        const s = visibleAncestor(fe.source);
+        const t = visibleAncestor(fe.target);
+        if (!s || !t || s === t) continue;
+        const pk = `${s}->${t}`;
+        if (!flowEdgePairs.has(pk)) {
+          flowEdgePairs.add(pk);
+          flowEdgeList.push({ source: s, target: t, type: fe.edge_type || 'call' });
+        }
+      }
+    }
+
     const grouped = new Map<
       string,
-      { id: string; source: string; target: string; type: string; isImpact: boolean; touchesSelected: boolean; touchesImpact: boolean; weight: number }
+      { id: string; source: string; target: string; type: string; isImpact: boolean; isFlow: boolean; touchesSelected: boolean; touchesImpact: boolean; weight: number }
     >();
 
     for (const e of allEdges) {
@@ -977,6 +1006,7 @@ export default function ArchitectureMapView({
           (e.target === impactReport?.target_id || typeof depths[e.target] === 'number') &&
           !isContainment
       );
+      const isFlow = !isContainment && flowEdgePairs.has(`${src}->${tgt}`);
       const touchesImpact = Boolean(
         depths &&
           ((src === impactReport?.target_id || typeof depths[src] === 'number') &&
@@ -988,6 +1018,7 @@ export default function ArchitectureMapView({
       if (existing) {
         existing.weight += 1;
         existing.isImpact = existing.isImpact || rawImpact;
+        existing.isFlow = existing.isFlow || isFlow;
         existing.touchesSelected = existing.touchesSelected || touchesSelected;
         existing.touchesImpact = existing.touchesImpact || touchesImpact;
       } else {
@@ -997,6 +1028,7 @@ export default function ArchitectureMapView({
           target: tgt,
           type: e.type,
           isImpact: rawImpact,
+          isFlow,
           touchesSelected,
           touchesImpact,
           weight: 1,
@@ -1004,13 +1036,38 @@ export default function ArchitectureMapView({
       }
     }
 
+    // Ensure synthesized trace edges still render even if filtered or synthetic
+    flowEdgeList.forEach((fe) => {
+      const hasExisting = Array.from(grouped.values()).some(
+        (g) => g.source === fe.source && g.target === fe.target && g.type !== 'containment'
+      );
+      if (!hasExisting) {
+        const key = `${fe.type}|${fe.source}|${fe.target}`;
+        grouped.set(key, {
+          id: `flow-${fe.source}-${fe.target}`,
+          source: fe.source,
+          target: fe.target,
+          type: fe.type === 'dependency' ? 'dependency' : 'call',
+          isImpact: false,
+          isFlow: true,
+          touchesSelected: false,
+          touchesImpact: false,
+          weight: 1,
+        });
+      }
+    });
+
     const hasOverlayLayer = showLayers.call || showLayers.dependency;
     const result: CanvasEdge[] = [];
     grouped.forEach((g) => {
-      if (!g.touchesSelected && !g.touchesImpact && !(showLayers as any)[g.type]) return;
+      if (!g.touchesSelected && !g.touchesImpact && !g.isFlow && !(showLayers as any)[g.type]) return;
       const isStructure = g.type === 'containment';
-      const color = g.isImpact ? '#fb7185' : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
-      const highlighted = g.isImpact || g.touchesSelected;
+      const color = g.isImpact
+        ? '#fb7185'
+        : g.isFlow
+          ? '#22d3ee'
+          : EDGE_COLORS[g.type] || EDGE_COLORS.containment;
+      const highlighted = g.isImpact || g.isFlow || g.touchesSelected;
       const base = isStructure
         ? hasOverlayLayer
           ? 1.45
@@ -1024,13 +1081,13 @@ export default function ArchitectureMapView({
         target: g.target,
         type: g.type,
         color,
-        strokeWidth: highlighted ? Math.max(2.9, base + 1.4) : base,
+        strokeWidth: highlighted ? Math.max(g.isFlow ? 3.2 : 2.9, base + 1.4) : base,
         opacity: highlighted
           ? 1
-          : selectedNodeId || impactReport
+          : selectedNodeId || impactReport || activeFlowTrace
             ? isStructure
-              ? 0.24
-              : 0.14
+              ? 0.2
+              : 0.12
             : isStructure
               ? hasOverlayLayer
                 ? 0.4
@@ -1043,7 +1100,7 @@ export default function ArchitectureMapView({
       });
     });
     return result;
-  }, [allEdges, showLayers, selectedNodeId, impactReport, visibleGraph, hierarchyMeta, hiddenByDeletionSet]);
+  }, [allEdges, showLayers, selectedNodeId, impactReport, activeFlowTrace, visibleGraph, hierarchyMeta, hiddenByDeletionSet]);
 
   const handleNodeClick = useCallback(async (nodeId: string) => {
     activeEntityNodeRef.current = nodeId;
@@ -1468,6 +1525,7 @@ export default function ArchitectureMapView({
 
   const runImpactSimulation = useCallback(async () => {
     if (!selectedNodeId) return;
+    setActiveFlowTrace(null);
     setSimulatingImpact(true);
     try {
       const data = await fetchImpactReport(selectedNodeId);
@@ -1476,6 +1534,91 @@ export default function ArchitectureMapView({
       setSimulatingImpact(false);
     }
   }, [selectedNodeId, fetchImpactReport]);
+
+  const traceFlowForNode = useCallback(
+    async (entryId: string) => {
+      if (!entryId || entryId === 'project-root' || entryId.startsWith('folder-')) return;
+      setShowFlowDrawer(true);
+      setImpactReport(null);
+      setShowHealth(false);
+      setTracingFlow(true);
+      try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const traceUrl = shareToken
+          ? `${apiBase}/api/public/share/${shareToken}/flows/trace?entity_id=${encodeURIComponent(entryId)}&max_depth=6`
+          : `${apiBase}/api/projects/${projectId}/flows/trace?entity_id=${encodeURIComponent(entryId)}&max_depth=6`;
+        const res = await fetch(traceUrl, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) return;
+        const traceData: FlowTraceData = await res.json();
+        setActiveFlowTrace(traceData);
+
+        // Reveal every function/class along the traced execution journey
+        const ancestorsToOpen = new Set<string>();
+        traceData.steps.forEach((st) => {
+          let cur = hierarchyMeta.parentOf[st.id];
+          const guard = new Set<string>();
+          while (cur && !guard.has(cur)) {
+            guard.add(cur);
+            ancestorsToOpen.add(cur);
+            cur = hierarchyMeta.parentOf[cur];
+          }
+        });
+        if (ancestorsToOpen.size > 0) {
+          setCollapsedIds((prev) => {
+            const next = new Set(prev);
+            ancestorsToOpen.forEach((aid) => next.delete(aid));
+            return next;
+          });
+          setTypeFilter('all');
+          clearDragState();
+        }
+        focusCounterRef.current += 1;
+        setFocusRequest({ nodeId: entryId, nonce: focusCounterRef.current });
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setTracingFlow(false);
+      }
+    },
+    [projectId, shareToken, hierarchyMeta, clearDragState]
+  );
+
+  const toggleFlowDrawer = useCallback(async () => {
+    if (showFlowDrawer) {
+      setShowFlowDrawer(false);
+      return;
+    }
+    setShowFlowDrawer(true);
+    setShowHealth(false);
+    if (!flowsLoaded) {
+      setLoadingFlows(true);
+      try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const url = shareToken
+          ? `${apiBase}/api/public/share/${shareToken}/flows`
+          : `${apiBase}/api/projects/${projectId}/flows`;
+        const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
+        if (res.ok) {
+          const payload = await res.json();
+          const eps: FlowEndpointItem[] = Array.isArray(payload.flows) ? payload.flows : [];
+          const sugs: FlowSuggestedEntry[] = Array.isArray(payload.suggested_entries) ? payload.suggested_entries : [];
+          setFlowEndpoints(eps);
+          setFlowSuggestions(sugs);
+          setFlowsLoaded(true);
+          const firstEntry = eps[0]?.entity_id || sugs[0]?.entity_id;
+          if (firstEntry && !activeFlowTrace) {
+            traceFlowForNode(firstEntry);
+          }
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setLoadingFlows(false);
+      }
+    }
+  }, [showFlowDrawer, flowsLoaded, shareToken, projectId, activeFlowTrace, traceFlowForNode]);
 
   const openDeleteReview = useCallback(
     async (nodeId: string) => {
@@ -1758,6 +1901,18 @@ export default function ArchitectureMapView({
       </header>
 
       <div className="flex-1 flex overflow-hidden relative z-10">
+        <FlowTracerDrawer
+          isOpen={showFlowDrawer}
+          endpoints={flowEndpoints}
+          suggestedEntries={flowSuggestions}
+          activeTrace={activeFlowTrace}
+          loadingList={loadingFlows}
+          tracing={tracingFlow}
+          onSelectEntry={traceFlowForNode}
+          onFocusStep={focusNode}
+          onClearTrace={() => setActiveFlowTrace(null)}
+          onClose={() => setShowFlowDrawer(false)}
+        />
         <div className="flex-1 relative">
           <ArchitectureCanvas
             nodes={renderedNodes}
@@ -1774,7 +1929,8 @@ export default function ArchitectureMapView({
             onNodePositionChange={handleNodePositionChange}
           />
 
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-gray-950/90 border border-gray-800 rounded-full px-3 py-1.5 text-xs shadow-lg backdrop-blur-md">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 max-w-[calc(100%-24px)] pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap justify-center items-center gap-1.5 sm:gap-2 bg-gray-950/92 border border-gray-800 rounded-2xl xl:rounded-full px-3 py-1.5 text-xs shadow-lg backdrop-blur-md">
             <div className="flex items-center gap-0.5 bg-gray-900/90 border border-gray-800 rounded-full p-0.5" title="Hierarchy detail level">
               {([
                 ['folders', 'Folders'],
@@ -1810,12 +1966,23 @@ export default function ArchitectureMapView({
               </button>
             ))}
             <button
-              onClick={() => setShowHealth((v) => !v)}
+              onClick={() => {
+                setShowHealth((v) => !v);
+                setActiveFlowTrace(null);
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showHealth ? 'border-amber-400/60 bg-amber-500/15 text-amber-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
               title="Highlight PageRank and Instability metrics"
             >
               <Gauge size={12} />
               Health
+            </button>
+            <button
+              onClick={toggleFlowDrawer}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${showFlowDrawer || activeFlowTrace ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200' : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+              title="Trace End-to-End Request Flow (API Route -> Service -> DB)"
+            >
+              <Route size={12} />
+              Flows
             </button>
             <span className="h-3.5 w-px bg-gray-800 hidden sm:inline-block" />
             <div className="hidden sm:flex items-center gap-1">
@@ -1904,11 +2071,19 @@ export default function ArchitectureMapView({
                 <X size={12} /> Clear impact
               </button>
             )}
+            {activeFlowTrace && (
+              <button
+                onClick={() => setActiveFlowTrace(null)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
+              >
+                <X size={12} /> Clear flow
+              </button>
+            )}
             <span className="text-gray-500 pl-1 hidden 2xl:inline">Hover to trace · Click + to expand</span>
           </div>
 
           {showHealth && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 bg-gray-950/92 border border-amber-400/30 rounded-full px-3.5 py-1 text-[11px] shadow-lg backdrop-blur-md">
+            <div className="pointer-events-auto flex flex-wrap justify-center items-center gap-3 bg-gray-950/92 border border-amber-400/30 rounded-full px-3.5 py-1 text-[11px] shadow-lg backdrop-blur-md">
               <span className="text-amber-200 font-semibold">Health</span>
               <span className="h-3 w-px bg-gray-800" />
               <span className="flex items-center gap-1.5 text-rose-300" title="High instability (Ce >= 3) or heavy two-way coupling">
@@ -1927,7 +2102,7 @@ export default function ArchitectureMapView({
           )}
 
           {!showHealth && (showLayers.call || showLayers.dependency || typeFilter !== 'all' || Boolean(impactReport)) && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center gap-2.5 bg-gray-950/90 border border-gray-800 rounded-full px-3.5 py-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md">
+            <div className="pointer-events-auto flex flex-wrap justify-center items-center gap-2.5 bg-gray-950/90 border border-gray-800 rounded-full px-3.5 py-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md">
               {impactReport && (
                 <span className="flex items-center gap-2 pr-1 border-r border-gray-800">
                   <span className="inline-flex items-center gap-1 font-semibold text-rose-300">
@@ -1968,6 +2143,7 @@ export default function ArchitectureMapView({
               )}
             </div>
           )}
+          </div>
         </div>
 
         <AnimatePresence>
@@ -2152,14 +2328,23 @@ export default function ArchitectureMapView({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               onClick={runImpactSimulation}
                               disabled={simulatingImpact}
                               className="flex-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 hover:bg-indigo-500/30 transition disabled:opacity-50"
                             >
-                              {simulatingImpact ? 'Tracing Dependencies…' : 'Analyze Impact'}
+                              {simulatingImpact ? 'Tracing…' : 'Analyze Impact'}
                             </button>
+                            {selectedNodeId && !selectedNodeId.startsWith('folder-') && (
+                              <button
+                                onClick={() => traceFlowForNode(selectedNodeId)}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-500/25 transition shrink-0"
+                                title="Trace forward request / call flow from this node"
+                              >
+                                <Route size={12} /> Trace Flow
+                              </button>
+                            )}
                             <button
                               onClick={() => selectedNodeId && openDeleteReview(selectedNodeId)}
                               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 transition shrink-0"
