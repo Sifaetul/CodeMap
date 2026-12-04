@@ -20,10 +20,12 @@ export default function GraphSearch({
   items,
   onPick,
   projectId,
+  shareToken,
 }: {
   items: SearchItem[];
   onPick: (id: string) => void;
   projectId?: string;
+  shareToken?: string;
 }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -42,18 +44,19 @@ export default function GraphSearch({
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!projectId || trimmed.length < 3 || (!trimmed.includes(' ') && trieResults.length >= 4)) {
+    if ((!projectId && !shareToken) || trimmed.length < 3 || (!trimmed.includes(' ') && trieResults.length >= 4)) {
       setSemanticHits([]);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/projects/${projectId}/search?q=${encodeURIComponent(trimmed)}&limit=6`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const url = shareToken
+          ? `${apiBase}/api/public/share/${shareToken}/search?q=${encodeURIComponent(trimmed)}&limit=6`
+          : `${apiBase}/api/projects/${projectId}/search?q=${encodeURIComponent(trimmed)}&limit=6`;
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const res = await fetch(url, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok || cancelled) return;
         const data = await res.json();
         const hits: SearchItem[] = (data.results || []).map((r: any) => ({
@@ -72,7 +75,7 @@ export default function GraphSearch({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, projectId, trieResults.length]);
+  }, [query, projectId, shareToken, trieResults.length]);
 
   const results = useMemo(() => {
     const seen = new Set(trieResults.map((r) => r.id));

@@ -118,3 +118,24 @@ export async function streamProjectChat(params: {
 
   return { fullReply: finalReply || accumulated };
 }
+
+export async function askSharedChat(params: {
+  shareToken: string;
+  message: string;
+  contextEntityId?: string | null;
+}): Promise<{ fullReply: string }> {
+  const { shareToken, message, contextEntityId = null } = params;
+  const res = await fetch(`${API}/api/public/share/${shareToken}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message,
+      context_entity_id: contextEntityId,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error('Could not reach shared AI assistant.');
+  }
+  const data = await res.json();
+  return { fullReply: String(data.reply ?? '') };
+}

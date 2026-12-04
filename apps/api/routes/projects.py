@@ -1,17 +1,18 @@
 import io
 import re
+import secrets
 import zipfile
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from packages.shared.models import Project, User, Repository, RepositorySnapshot, AnalysisJob
 from packages.shared.models.code_entity import File
 from packages.shared.utils.db_cleanup import delete_project_records
 from packages.shared.utils.workspace import cleanup_workspace
-from apps.api.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
+from apps.api.schemas.project import ProjectCreate, ProjectResponse, ProjectShareUpdate, ProjectUpdate
 from apps.api.core.deps import get_db, get_current_user
 
 router = APIRouter()
@@ -87,6 +88,47 @@ def delete_project(
     for snap_id in snapshot_ids:
         cleanup_workspace(snap_id)
     return None
+
+
+@router.post("/{project_id}/share")
+def enable_or_rotate_project_share(
+    project_id: UUID,
+    payload: Optional[ProjectShareUpdate] = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Enable public read-only sharing (or rotate share token) for an owned project."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rotate = bool(payload and payload.rotate)
+    if not project.share_token or rotate:
+        project.share_token = secrets.token_urlsafe(16)
+    project.is_public = True
+    db.commit()
+    db.refresh(project)
+    return {
+        "is_public": project.is_public,
+        "share_token": project.share_token,
+        "share_path": f"/share/{project.share_token}",
+        "badge_path": f"/api/public/share/{project.share_token}/badge.svg",
+    }
+
+
+@router.delete("/{project_id}/share")
+def revoke_project_share(
+    project_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke public read-only sharing for an owned project."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    project.is_public = False
+    project.share_token = None
+    db.commit()
+    return {"is_public": False, "share_token": None}
 
 
 @router.get("/{project_id}/download")

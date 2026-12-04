@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Maximize2, Minimize2, Send, Sparkles, Trash2, X } from 'lucide-react';
 import ProjectPicker, { ProjectOption } from './ProjectPicker';
 import ChatMarkdown from './ChatMarkdown';
-import { clearChatHistory, fetchChatHistory, streamProjectChat } from '../lib/chatStream';
+import { askSharedChat, clearChatHistory, fetchChatHistory, streamProjectChat } from '../lib/chatStream';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 const WELCOME_MSG = {
@@ -15,6 +15,7 @@ const WELCOME_MSG = {
 
 type ChatWidgetProps = {
   projectId?: string | null;
+  shareToken?: string | null;
   contextEntityId?: string | null;
   contextEntityLabel?: string | null;
   contextEntityType?: string | null;
@@ -24,6 +25,7 @@ type ChatWidgetProps = {
 // Floating AI chat: opens a node-grounded architecture & source-code assistant.
 export default function ChatWidget({
   projectId = null,
+  shareToken = null,
   contextEntityId = null,
   contextEntityLabel = null,
   contextEntityType = null,
@@ -31,7 +33,7 @@ export default function ChatWidget({
 }: ChatWidgetProps) {
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectOption[] | null>(null);
-  const activeId = projectId ?? pickedId;
+  const activeId = projectId ?? (shareToken ? `share-${shareToken}` : pickedId);
 
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -42,7 +44,7 @@ export default function ChatWidget({
 
   // Outside a project: load the user's projects for the picker when the chat is opened
   useEffect(() => {
-    if (projectId || !isChatOpen || projects) return;
+    if (projectId || shareToken || !isChatOpen || projects) return;
     const token = localStorage.getItem('token');
     fetch(`${API}/api/projects`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : []))
@@ -51,11 +53,11 @@ export default function ChatWidget({
         if (list.length && !pickedId) setPickedId(list[0].id);
       })
       .catch(() => setProjects([]));
-  }, [projectId, isChatOpen, projects, pickedId]);
+  }, [projectId, shareToken, isChatOpen, projects, pickedId]);
 
   useEffect(() => {
     setChatMessages([WELCOME_MSG]);
-    if (!activeId) return;
+    if (!activeId || shareToken) return;
     const load = async () => {
       const token = localStorage.getItem('token');
       if (!token) return;
@@ -74,10 +76,14 @@ export default function ChatWidget({
       }
     };
     load();
-  }, [activeId]);
+  }, [activeId, shareToken]);
 
   const handleClear = async () => {
     if (!activeId || isTyping) return;
+    if (shareToken) {
+      setChatMessages([WELCOME_MSG]);
+      return;
+    }
     const token = localStorage.getItem('token');
     if (!token) return;
     await clearChatHistory(activeId, token);
@@ -88,12 +94,25 @@ export default function ChatWidget({
     async (textToSend: string) => {
       const trimmed = textToSend.trim();
       if (!trimmed || !activeId || isTyping) return;
-      const token = localStorage.getItem('token') || '';
       setCurrentMessage('');
       setChatMessages((prev) => [...prev, { role: 'user', text: trimmed }, { role: 'ai', text: '' }]);
       setIsTyping(true);
 
       try {
+        if (shareToken) {
+          const result = await askSharedChat({
+            shareToken,
+            message: trimmed,
+            contextEntityId,
+          });
+          setChatMessages((prev) => {
+            const updated = [...prev];
+            updated[updated.length - 1] = { role: 'ai', text: result.fullReply };
+            return updated;
+          });
+          return;
+        }
+        const token = localStorage.getItem('token') || '';
         let receivedAny = false;
         const result = await streamProjectChat({
           projectId: activeId,
@@ -130,7 +149,7 @@ export default function ChatWidget({
         setIsTyping(false);
       }
     },
-    [activeId, contextEntityId, isTyping]
+    [activeId, shareToken, contextEntityId, isTyping]
   );
 
   useEffect(() => {
@@ -241,7 +260,7 @@ export default function ChatWidget({
             )}
 
             {/* Project picker when the chat is opened outside a project */}
-            {!projectId && (
+            {!projectId && !shareToken && (
               <div className="px-4 py-2.5 border-b border-gray-800 bg-gray-900/40">
                 {projects === null ? (
                   <p className="text-xs text-gray-500">Loading projects…</p>

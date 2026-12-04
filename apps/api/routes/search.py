@@ -23,7 +23,11 @@ def semantic_code_search(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_semantic_search_payload(db, project, q=q, limit=limit)
 
+
+def build_semantic_search_payload(db: Session, project: Project, q: str, limit: int = 10) -> Dict[str, Any]:
+    """Run hybrid semantic search over the project's latest analyzed snapshot."""
     snapshot = (
         db.query(RepositorySnapshot)
         .join(Repository)

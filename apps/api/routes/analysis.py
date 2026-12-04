@@ -93,7 +93,11 @@ def get_project_summary(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_project_summary_payload(db, project)
 
+
+def build_project_summary_payload(db: Session, project: Project):
+    """Compute counts, languages, and findings summary for a verified project."""
     snapshot = _latest_completed_snapshot(db, project.id)
     if not snapshot:
         return None
@@ -147,7 +151,10 @@ def get_project_findings(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_project_findings_payload(db, project)
 
+
+def build_project_findings_payload(db: Session, project: Project):
     snapshot = db.query(RepositorySnapshot).join(Repository).filter(Repository.project_id == project.id).order_by(RepositorySnapshot.created_at.desc()).first()
     if not snapshot:
         return []
@@ -176,7 +183,10 @@ def get_project_inventory(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_project_inventory_payload(db, project)
 
+
+def build_project_inventory_payload(db: Session, project: Project):
     snapshot = _latest_completed_snapshot(db, project.id)
     if not snapshot:
         return {"snapshot_id": None, "api_endpoints": [], "database_entities": []}

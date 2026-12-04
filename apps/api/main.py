@@ -8,7 +8,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from apps.api.routes import auth, projects, repositories, analysis, graph, chat, search
+from apps.api.routes import auth, projects, repositories, analysis, graph, chat, search, public
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/codeatlas"
@@ -49,6 +49,7 @@ app.include_router(analysis.router, prefix="/api/analysis", tags=["analysis"])
 app.include_router(graph.router, prefix="/api/projects", tags=["graph"])
 app.include_router(chat.router, prefix="/api/projects", tags=["chat"])
 app.include_router(search.router, prefix="/api/projects", tags=["search"])
+app.include_router(public.router, prefix="/api/public", tags=["public"])
 
 @app.get("/health")
 def health_check():

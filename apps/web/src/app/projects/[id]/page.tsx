@@ -3,9 +3,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ChevronRight, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, GitBranch, FileArchive, UploadCloud, FolderGit2, ExternalLink, Clock, CalendarDays, Download, RefreshCw } from 'lucide-react';
+import { ChevronRight, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, GitBranch, FileArchive, UploadCloud, FolderGit2, ExternalLink, Clock, CalendarDays, Download, RefreshCw, Share2 } from 'lucide-react';
 import AnalysisSummary from '@/components/AnalysisSummary';
 import SnapshotHistoryCard from '@/components/SnapshotHistoryCard';
+import ShareProjectModal from '@/components/ShareProjectModal';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -43,6 +44,7 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
   const [isDragging, setIsDragging] = useState(false);
   const [importMode, setImportMode] = useState<'github' | 'zip'>('github');
   const [downloading, setDownloading] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [tracking, setTracking] = useState(false);
@@ -345,6 +347,9 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
                     <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> Re-analyze
                   </button>
                 )}
+                <button onClick={() => setShareOpen(true)} className="btn btn-secondary" title="Share read-only map & get README badge">
+                  <Share2 size={15} /> {project.is_public ? 'Shared' : 'Share'}
+                </button>
                 <button onClick={downloadZip} disabled={downloading} className="btn btn-secondary" title="Download all files of this project as a ZIP">
                   <Download size={16} /> {downloading ? 'Preparing…' : 'Download ZIP'}
                 </button>
@@ -524,6 +529,20 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
           )}
         </div>
       </section>
+
+      <ShareProjectModal
+        isOpen={shareOpen}
+        projectId={params.id}
+        projectName={project.name}
+        isPublic={Boolean(project.is_public)}
+        shareToken={project.share_token || null}
+        onClose={() => setShareOpen(false)}
+        onUpdated={(next) =>
+          setProject((prev: any) =>
+            prev ? { ...prev, is_public: next.is_public, share_token: next.share_token } : prev
+          )
+        }
+      />
 
     </div>
   );

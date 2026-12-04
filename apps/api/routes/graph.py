@@ -21,8 +21,11 @@ def get_project_graph(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_project_graph_payload(db, project)
 
 
+def build_project_graph_payload(db: Session, project: Project) -> Dict[str, Any]:
+    """Assemble full hierarchical + call + dependency graph JSON for a verified project."""
     # Get the latest snapshot
     snapshot = db.query(RepositorySnapshot).join(Repository).filter(Repository.project_id == project.id).order_by(RepositorySnapshot.created_at.desc()).first()
     if not snapshot:
@@ -248,7 +251,11 @@ def get_entity_details(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_entity_details_payload(db, project, entity_id)
 
+
+def build_entity_details_payload(db: Session, project: Project, entity_id: str) -> Dict[str, Any]:
+    """Assemble Overview, Source Code, callers, and callees for a graph node."""
     # Get latest snapshot for project
     snapshot = db.query(RepositorySnapshot).join(Repository).filter(Repository.project_id == project.id).order_by(RepositorySnapshot.created_at.desc()).first()
 
@@ -560,7 +567,16 @@ def simulate_entity_impact(
     project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return build_entity_impact_payload(db, project, entity_id, max_depth=max_depth)
 
+
+def build_entity_impact_payload(
+    db: Session,
+    project: Project,
+    entity_id: str,
+    max_depth: int = 5,
+) -> Dict[str, Any]:
+    """Compute direct breakage, transitive ripple chains, routes/DB/test risk, and checklist."""
     snapshot = (
         db.query(RepositorySnapshot)
         .join(Repository)

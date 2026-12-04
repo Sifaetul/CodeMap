@@ -35,10 +35,13 @@ export default function Home() {
             search and explain a codebase in minutes instead of days.
           </p>
           <div className="mt-10 flex flex-col sm:flex-row gap-3 justify-center">
-            <Link href="/register" className="btn btn-primary btn-lg group">
-              Create free account <ArrowRight size={18} className="transition-transform duration-300 group-hover:translate-x-0.5" />
+            <Link href="/share/demo" className="btn btn-primary btn-lg group">
+              Try Live Interactive Demo <ArrowRight size={18} className="transition-transform duration-300 group-hover:translate-x-0.5" />
             </Link>
-            <Link href="/login" className="btn btn-lg bg-white/10 text-white border border-white/20 hover:bg-white/20 backdrop-blur">
+            <Link href="/register" className="btn btn-lg bg-white/10 text-white border border-white/20 hover:bg-white/20 backdrop-blur">
+              Create free account
+            </Link>
+            <Link href="/login" className="btn btn-lg bg-transparent text-slate-200 border border-white/15 hover:bg-white/10 backdrop-blur">
               Sign in
             </Link>
           </div>

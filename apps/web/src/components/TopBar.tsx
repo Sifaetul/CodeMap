@@ -6,7 +6,7 @@ import UserMenu, { useCurrentUser } from './UserMenu';
 import Logo from './Logo';
 
 // Pages that have their own full-screen chrome or are for signed-out visitors
-const HIDDEN = [/^\/$/, /^\/login$/, /^\/register$/, /^\/projects\/[^/]+\/architecture$/];
+const HIDDEN = [/^\/$/, /^\/login$/, /^\/register$/, /^\/projects\/[^/]+\/architecture$/, /^\/share\/[^/]+$/];
 
 export default function TopBar() {
   const pathname = usePathname() || '/';
