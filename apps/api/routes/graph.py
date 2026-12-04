@@ -11,6 +11,7 @@ from packages.shared.models import (
 from packages.shared.flow_tracer import list_project_flows, trace_execution_flow
 from packages.shared.onboarding_tour import build_onboarding_tour
 from packages.shared.churn_analysis import build_github_blob_url, get_file_churn_metrics
+from packages.shared.refactor_patch import generate_refactor_patch
 from apps.api.core.deps import get_db, get_current_user
 
 router = APIRouter()
@@ -1041,3 +1042,18 @@ def get_project_onboarding_tour(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return build_onboarding_tour(db, project)
+
+
+@router.post("/{project_id}/entities/{entity_id:path}/refactor-patch")
+async def create_entity_refactor_patch(
+    project_id: UUID,
+    entity_id: str,
+    mode: str = Query(default="safe_remove"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Generate a reviewable unified diff patch (.patch) for refactoring or safely removing a node."""
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return await generate_refactor_patch(db, project, entity_id=entity_id, mode=mode)

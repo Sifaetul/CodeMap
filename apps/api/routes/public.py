@@ -33,6 +33,7 @@ from packages.shared.onboarding_tour import build_onboarding_tour
 from packages.shared.security_audit import run_security_audit
 from packages.shared.churn_analysis import build_churn_hotspots
 from packages.shared.boundary_rules import evaluate_boundary_rules
+from packages.shared.refactor_patch import generate_refactor_patch
 from packages.shared.models import Project, Repository, RepositorySnapshot
 
 router = APIRouter()
@@ -129,6 +130,17 @@ def simulate_shared_entity_impact(
 ) -> Dict[str, Any]:
     project = resolve_public_project(token, db)
     return build_entity_impact_payload(db, project, entity_id, max_depth=max_depth)
+
+
+@router.post("/share/{token}/entities/{entity_id:path}/refactor-patch")
+async def create_shared_refactor_patch(
+    token: str,
+    entity_id: str,
+    mode: str = Query(default="safe_remove"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    project = resolve_public_project(token, db)
+    return await generate_refactor_patch(db, project, entity_id=entity_id, mode=mode)
 
 
 @router.get("/share/{token}/flows")

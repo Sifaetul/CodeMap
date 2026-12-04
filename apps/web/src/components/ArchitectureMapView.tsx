@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Activity, Code, Code2, ExternalLink, GitCommit, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, Scale, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass } from 'lucide-react';
+import { Activity, Code, Code2, ExternalLink, GitCommit, GitMerge, FileText, ArrowLeft, Terminal, Network, X, Flame, Gauge, Download, Undo2, Sparkles, Trash2, RotateCcw, AlertTriangle, ArrowRight, Globe, Scale, ShieldAlert, CheckCircle2, Share2, Lock, Route, Compass, Wand2 } from 'lucide-react';
 import ArchitectureCanvas, { CanvasEdge, CanvasNode, EdgeRouteHint, FolderRegion } from '@/components/ArchitectureCanvas';
 import UserMenu from '@/components/UserMenu';
 import ChatWidget from '@/components/ChatWidget';
@@ -17,6 +17,7 @@ import OnboardingTourCard, { OnboardingTourData } from '@/components/OnboardingT
 import SecurityAuditDrawer, { SecurityAuditData } from '@/components/SecurityAuditDrawer';
 import HotspotsDrawer, { ChurnHotspotsData, buildVsCodeFileUri } from '@/components/HotspotsDrawer';
 import RulesLinterDrawer, { BoundaryRulePayload, BoundaryRulesData } from '@/components/RulesLinterDrawer';
+import RefactorPatchModal, { RefactorMode, RefactorPatchData } from '@/components/RefactorPatchModal';
 
 const NODE_W = 220;
 const NODE_H = 64;
@@ -451,6 +452,10 @@ export default function ArchitectureMapView({
   const [loadingRules, setLoadingRules] = useState(false);
   const [savingRules, setSavingRules] = useState(false);
   const [rulesData, setRulesData] = useState<BoundaryRulesData | null>(null);
+  const [patchModalOpen, setPatchModalOpen] = useState(false);
+  const [loadingPatch, setLoadingPatch] = useState(false);
+  const [patchData, setPatchData] = useState<RefactorPatchData | null>(null);
+  const [patchTargetId, setPatchTargetId] = useState<string | null>(null);
   const [localRepoRoot, setLocalRepoRoot] = useState('');
   const [showEntityVsCodeInput, setShowEntityVsCodeInput] = useState(false);
 
@@ -2072,6 +2077,35 @@ export default function ArchitectureMapView({
     [shareToken, projectId]
   );
 
+  const openRefactorPatch = useCallback(
+    async (nodeId: string, mode: RefactorMode = 'decouple') => {
+      if (!nodeId || nodeId === 'project-root') return;
+      setPatchTargetId(nodeId);
+      setPatchModalOpen(true);
+      setLoadingPatch(true);
+      try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const encodedId = encodeURIComponent(nodeId);
+        const url = shareToken
+          ? `${apiBase}/api/public/share/${shareToken}/entities/${encodedId}/refactor-patch?mode=${mode}`
+          : `${apiBase}/api/projects/${projectId}/entities/${encodedId}/refactor-patch?mode=${mode}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: shareToken || !token ? undefined : { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          setPatchData(await res.json());
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setLoadingPatch(false);
+      }
+    },
+    [shareToken, projectId]
+  );
+
   if (loading) {
     return (
       <div className="h-screen bg-transparent flex items-center justify-center">
@@ -2837,6 +2871,13 @@ export default function ArchitectureMapView({
                             >
                               <Trash2 size={12} /> Review Delete
                             </button>
+                            <button
+                              onClick={() => selectedNodeId && openRefactorPatch(selectedNodeId, 'decouple')}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-500/15 text-purple-200 border border-purple-500/40 hover:bg-purple-500/25 transition shrink-0"
+                              title="Generate downloadable unified diff (.patch) refactoring or safe removal plan"
+                            >
+                              <Wand2 size={12} /> Generate Patch
+                            </button>
                           </div>
 
                           {impactReport && (
@@ -3133,9 +3174,27 @@ export default function ArchitectureMapView({
               nonce: focusCounterRef.current,
             });
           }}
+          onGeneratePatch={() => {
+            const tid = deleteTargetId;
+            setDeleteModalOpen(false);
+            if (tid) openRefactorPatch(tid, 'safe_remove');
+          }}
           onFocusNode={(nodeId) => {
             setDeleteModalOpen(false);
             focusNode(nodeId);
+          }}
+        />
+
+        <RefactorPatchModal
+          isOpen={patchModalOpen}
+          loading={loadingPatch}
+          patch={patchData}
+          onSelectMode={(mode) => {
+            if (patchTargetId) openRefactorPatch(patchTargetId, mode);
+          }}
+          onClose={() => {
+            setPatchModalOpen(false);
+            setPatchTargetId(null);
           }}
         />
 

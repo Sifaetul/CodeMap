@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 
@@ -68,6 +69,7 @@ interface DeleteImpactModalProps {
   onClose: () => void;
   onConfirmDelete: () => void;
   onAskAi: () => void;
+  onGeneratePatch?: () => void;
   onFocusNode: (nodeId: string) => void;
 }
 
@@ -82,6 +84,7 @@ export default function DeleteImpactModal({
   onClose,
   onConfirmDelete,
   onAskAi,
+  onGeneratePatch,
   onFocusNode,
 }: DeleteImpactModalProps) {
   useEffect(() => {
@@ -410,13 +413,24 @@ export default function DeleteImpactModal({
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-white/10 bg-black/25 flex flex-wrap items-center justify-between gap-3">
-          <button
-            onClick={onAskAi}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 hover:bg-purple-500/30 transition disabled:opacity-50"
-          >
-            <Sparkles size={14} /> Ask AI: Refactor & Safe Removal Plan
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={onAskAi}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 hover:bg-purple-500/30 transition disabled:opacity-50"
+            >
+              <Sparkles size={14} /> Ask AI: Refactor & Safe Removal Plan
+            </button>
+            {onGeneratePatch && (
+              <button
+                onClick={onGeneratePatch}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 hover:bg-indigo-500/30 transition disabled:opacity-50"
+              >
+                <Wand2 size={14} /> Generate .patch
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-2.5 ml-auto">
             <button
