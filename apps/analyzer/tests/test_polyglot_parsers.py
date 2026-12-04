@@ -77,3 +77,36 @@ def test_registry_detects_go_and_java():
     assert detect_language("App.java") == "java"
     assert isinstance(get_parser_for_path("main.go"), GoParser)
     assert isinstance(get_parser_for_path("App.java"), JavaParser)
+
+
+def test_tree_sitter_tsx_multiline_generics_jsx_and_comment_exclusion():
+    tsx_code = """
+import UserCard from './UserCard';
+
+export const DashboardPanel = ({
+  items,
+  selectedId,
+}: {
+  items: Array<Record<string, string>>;
+  selectedId: string | null;
+}) => {
+  // commentOnlyFakeCall() should be ignored by AST parser
+  const literal = "stringOnlyFakeCall()";
+  loadMetrics(selectedId);
+  return (
+    <section>
+      <UserCard itemCount={items.length} />
+    </section>
+  );
+};
+"""
+    parser = get_parser_for_path("DashboardPanel.tsx")
+    res = parser.parse(tsx_code, "src/DashboardPanel.tsx")
+    names = {e["name"] for e in res["entities"]}
+    assert "DashboardPanel" in names
+    callees = {c["callee"] for c in res["calls"] if c["caller"] == "DashboardPanel"}
+    assert "loadMetrics" in callees
+    assert "UserCard" in callees
+    assert "commentOnlyFakeCall" not in callees
+    assert "stringOnlyFakeCall" not in callees
+
