@@ -5,7 +5,9 @@ import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from urllib.parse import unquote
 
 from packages.shared.ai.provider import get_llm_provider
 from packages.shared.graph_algorithms import compute_cyclomatic_complexity
@@ -282,18 +284,27 @@ async def generate_refactor_patch(
     target_name = entity_id
     delete_whole_files = False
 
+    entity_id = unquote(entity_id).strip()
     if entity_id.startswith("file-"):
-        fid = UUID(entity_id[5:])
+        try:
+            fid = UUID(entity_id[5:])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid file UUID")
         fobj = file_by_id.get(fid)
-        if fobj:
-            target_files = [fobj]
-            target_name = fobj.path.split("/")[-1]
-            target_entities = [e for e in entities if e.file_id == fobj.id]
-            delete_whole_files = normalized_mode == "safe_remove"
+        if not fobj:
+            raise HTTPException(status_code=404, detail="File not found")
+        target_files = [fobj]
+        target_name = fobj.path.split("/")[-1]
+        target_entities = [e for e in entities if e.file_id == fobj.id]
+        delete_whole_files = normalized_mode == "safe_remove"
     elif entity_id.startswith("folder-"):
         prefix = entity_id[7:].strip("/")
-        target_name = prefix or "folder"
-        target_files = [f for f in files if f.path.startswith(f"{prefix}/") or f.path == prefix]
+        is_root_group = prefix == "__root_files__"
+        target_name = "(repository root)" if is_root_group else (prefix or "folder")
+        if is_root_group:
+            target_files = [f for f in files if "/" not in f.path]
+        else:
+            target_files = [f for f in files if f.path.startswith(f"{prefix}/") or f.path == prefix]
         tf_ids = {f.id for f in target_files}
         target_entities = [e for e in entities if e.file_id in tf_ids]
         delete_whole_files = normalized_mode == "safe_remove"

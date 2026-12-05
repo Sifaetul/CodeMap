@@ -398,6 +398,17 @@ def evaluate_boundary_rules(
                         "message": f"{fobj.path} depends on {ce_count} external files (limit: {cap})",
                     })
 
+    # Roll up file violations to ancestor folders so Folders view highlights violations clearly
+    for fid, fobj in file_by_id.items():
+        fnid = f"file-{fid}"
+        f_viol = node_violations.get(fnid)
+        if not f_viol or "/" not in fobj.path:
+            continue
+        cur_dir = ""
+        for part in fobj.path.split("/")[:-1]:
+            cur_dir = f"{cur_dir}/{part}" if cur_dir else part
+            _mark_node(f"folder-{cur_dir}", f_viol["severity"])
+
     total_rules = len(active_rules)
     failed_count = len(failed_rule_ids)
     passed_count = max(0, total_rules - failed_count)

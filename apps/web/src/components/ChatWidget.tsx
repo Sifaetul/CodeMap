@@ -46,6 +46,7 @@ export default function ChatWidget({
   useEffect(() => {
     if (projectId || shareToken || !isChatOpen || projects) return;
     const token = localStorage.getItem('token');
+    if (!token) return;
     fetch(`${API}/api/projects`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : []))
       .then((list: ProjectOption[]) => {

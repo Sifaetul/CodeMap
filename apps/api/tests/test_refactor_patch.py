@@ -46,6 +46,18 @@ def test_demo_safe_remove_and_decouple_refactor_patches(client):
     assert d3["mode"] == "decouple"
     assert "+class CreateOrderPort:" in d3["diff"]
 
+    # Nested folder paths (both raw / and %2F) + malformed file UUID error handling
+    res_folder = client.post(
+        "/api/public/share/demo/entities/folder-app/services/refactor-patch?mode=safe_remove"
+    )
+    assert res_folder.status_code == 200, res_folder.text
+    assert "--- a/app/services/order_service.py" in res_folder.json()["diff"]
+
+    res_bad_file = client.post(
+        "/api/public/share/demo/entities/file-not-a-uuid/refactor-patch?mode=safe_remove"
+    )
+    assert res_bad_file.status_code == 400
+
 
 def test_refactor_patch_ownership_isolation(client):
     client.post("/api/auth/register", json={"email": "patch_a@example.com", "password": "StrongPassword123!"})

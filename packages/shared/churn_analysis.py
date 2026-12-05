@@ -46,14 +46,20 @@ def _latest_snapshot_with_repo(db: Session, project: Project):
     )
 
 
-def get_file_churn_metrics(db: Session, snapshot_id: UUID) -> Dict[UUID, Dict[str, Any]]:
+def get_file_churn_metrics(
+    db: Session,
+    snapshot_id: UUID,
+    file_id: Optional[UUID] = None,
+) -> Dict[UUID, Dict[str, Any]]:
     """Aggregate per-file commits, line deltas, authors, and last commit timestamp."""
-    rows = (
+    query = (
         db.query(GitFileChange, GitCommit)
         .join(GitCommit, GitFileChange.commit_id == GitCommit.id)
         .filter(GitCommit.snapshot_id == snapshot_id)
-        .all()
     )
+    if file_id is not None:
+        query = query.filter(GitFileChange.file_id == file_id)
+    rows = query.all()
     agg: Dict[UUID, Dict[str, Any]] = {}
     for ch, gc in rows:
         entry = agg.get(ch.file_id)

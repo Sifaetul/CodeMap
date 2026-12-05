@@ -469,31 +469,35 @@ def run_analysis_pipeline(db: Session, snapshot_id: str, workspace_dir: str, job
             ))
 
     # C. Git Commit History & File Churn (gracefully empty on ZIP uploads)
-    churn_info = collect_git_churn(workspace_dir)
-    if churn_info.get("head_commit"):
-        snap_obj = db.query(RepositorySnapshot).filter(RepositorySnapshot.id == parsed_snapshot_uuid).first()
-        if snap_obj:
-            snap_obj.commit_hash = churn_info["head_commit"]
-    for c_item in churn_info.get("commits", []):
-        gc = GitCommit(
-            snapshot_id=parsed_snapshot_uuid,
-            hash=c_item["hash"],
-            author=c_item.get("author"),
-            date=c_item.get("date"),
-            message=c_item.get("message"),
-        )
-        db.add(gc)
-        db.flush()
-        for ch in c_item.get("changes", []):
-            f_rec = file_records.get(ch["path"])
-            if f_rec:
-                db.add(GitFileChange(
-                    commit_id=gc.id,
-                    file_id=f_rec.id,
-                    status=ch.get("status", "MODIFIED"),
-                    additions=ch.get("additions", 0),
-                    deletions=ch.get("deletions", 0),
-                ))
+    try:
+        churn_info = collect_git_churn(workspace_dir)
+        if churn_info.get("head_commit"):
+            snap_obj = db.query(RepositorySnapshot).filter(RepositorySnapshot.id == parsed_snapshot_uuid).first()
+            if snap_obj:
+                snap_obj.commit_hash = churn_info["head_commit"]
+        for c_item in churn_info.get("commits", []):
+            gc = GitCommit(
+                snapshot_id=parsed_snapshot_uuid,
+                hash=str(c_item["hash"])[:64],
+                author=c_item.get("author"),
+                date=c_item.get("date"),
+                message=c_item.get("message"),
+            )
+            db.add(gc)
+            db.flush()
+            for ch in c_item.get("changes", []):
+                f_rec = file_records.get(ch["path"])
+                if f_rec:
+                    db.add(GitFileChange(
+                        commit_id=gc.id,
+                        file_id=f_rec.id,
+                        status=ch.get("status", "MODIFIED"),
+                        additions=ch.get("additions", 0),
+                        deletions=ch.get("deletions", 0),
+                    ))
+    except Exception:
+        # Never abort analysis completion if a git repo has shallow/corrupt commit metadata
+        pass
 
     db.commit()
     

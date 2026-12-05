@@ -77,7 +77,7 @@ export function useCurrentUser() {
         try { localStorage.removeItem('token'); } catch { /* ignore */ }
         setHasToken(false);
         setMe(null);
-        if (pathname && pathname !== '/' && !pathname.startsWith('/share/')) {
+        if (pathname && pathname !== '/' && !pathname.startsWith('/share/') && pathname !== '/login' && pathname !== '/register') {
           router.replace('/login');
         }
         return;

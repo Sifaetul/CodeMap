@@ -20,12 +20,14 @@ export interface RefactorPatchData {
 export default function RefactorPatchModal({
   isOpen,
   loading,
+  error,
   patch,
   onSelectMode,
   onClose,
 }: {
   isOpen: boolean;
   loading: boolean;
+  error?: string | null;
   patch: RefactorPatchData | null;
   onSelectMode: (mode: RefactorMode) => void;
   onClose: () => void;
@@ -152,6 +154,11 @@ export default function RefactorPatchModal({
             <div className="py-14 flex flex-col items-center justify-center gap-3 text-slate-300">
               <div className="w-7 h-7 border-2 border-slate-700 border-t-indigo-400 rounded-full animate-spin" />
               <p className="text-xs">Building unified .patch across target & dependent files…</p>
+            </div>
+          ) : error ? (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-center space-y-1.5 font-sans">
+              <p className="text-sm font-semibold text-rose-200">Could not generate refactor patch</p>
+              <p className="text-xs text-rose-300/90">{error}</p>
             </div>
           ) : !patch?.diff ? (
             <div className="py-12 text-center space-y-2 text-slate-400">

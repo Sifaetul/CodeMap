@@ -32,6 +32,7 @@ const STACK_INDENT = 54;
 const STACK_GAP_Y = 22;
 const MAX_LEAF_COL_ITEMS = 12;
 const SPINE_GUTTER = 36;
+const encodeEntityPath = (id: string) => id.split('/').map(encodeURIComponent).join('/');
 
 type Box = {
   id: string;
@@ -454,6 +455,7 @@ export default function ArchitectureMapView({
   const [rulesData, setRulesData] = useState<BoundaryRulesData | null>(null);
   const [patchModalOpen, setPatchModalOpen] = useState(false);
   const [loadingPatch, setLoadingPatch] = useState(false);
+  const [patchError, setPatchError] = useState<string | null>(null);
   const [patchData, setPatchData] = useState<RefactorPatchData | null>(null);
   const [patchTargetId, setPatchTargetId] = useState<string | null>(null);
   const [localRepoRoot, setLocalRepoRoot] = useState('');
@@ -1295,9 +1297,10 @@ export default function ArchitectureMapView({
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     try {
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const safePath = encodeEntityPath(nodeId);
       const entityUrl = shareToken
-        ? `${apiBase}/api/public/share/${shareToken}/entities/${nodeId}`
-        : `${apiBase}/api/projects/${projectId}/entities/${nodeId}`;
+        ? `${apiBase}/api/public/share/${shareToken}/entities/${safePath}`
+        : `${apiBase}/api/projects/${projectId}/entities/${safePath}`;
       const res = await fetch(entityUrl, shareToken ? undefined : { headers: { Authorization: `Bearer ${token}` } });
       if (activeEntityNodeRef.current !== nodeId) return;
       if (res.ok) {
@@ -1604,9 +1607,10 @@ export default function ArchitectureMapView({
       }
       const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const safePath = encodeEntityPath(nodeId);
       const impactUrl = shareToken
-        ? `${apiBase}/api/public/share/${shareToken}/entities/${nodeId}/impact?max_depth=5`
-        : `${apiBase}/api/projects/${projectId}/entities/${nodeId}/impact?max_depth=5`;
+        ? `${apiBase}/api/public/share/${shareToken}/entities/${safePath}/impact?max_depth=5`
+        : `${apiBase}/api/projects/${projectId}/entities/${safePath}/impact?max_depth=5`;
       try {
         const res = await fetch(
           impactUrl,
@@ -2090,13 +2094,15 @@ export default function ArchitectureMapView({
   const openRefactorPatch = useCallback(
     async (nodeId: string, mode: RefactorMode = 'decouple') => {
       if (!nodeId || nodeId === 'project-root') return;
+      if (nodeId !== patchTargetId) setPatchData(null);
       setPatchTargetId(nodeId);
       setPatchModalOpen(true);
+      setPatchError(null);
       setLoadingPatch(true);
       try {
         const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
         const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-        const encodedId = encodeURIComponent(nodeId);
+        const encodedId = encodeEntityPath(nodeId);
         const url = shareToken
           ? `${apiBase}/api/public/share/${shareToken}/entities/${encodedId}/refactor-patch?mode=${mode}`
           : `${apiBase}/api/projects/${projectId}/entities/${encodedId}/refactor-patch?mode=${mode}`;
@@ -2106,14 +2112,18 @@ export default function ArchitectureMapView({
         });
         if (res.ok) {
           setPatchData(await res.json());
+        } else {
+          const err = await res.json().catch(() => ({}));
+          setPatchError(err.detail || `Server returned HTTP ${res.status}`);
         }
       } catch (e) {
         console.error(e);
+        setPatchError(e instanceof Error ? e.message : 'Network error generating refactor patch');
       } finally {
         setLoadingPatch(false);
       }
     },
-    [shareToken, projectId]
+    [shareToken, projectId, patchTargetId]
   );
 
   if (loading) {
@@ -3199,6 +3209,7 @@ export default function ArchitectureMapView({
         <RefactorPatchModal
           isOpen={patchModalOpen}
           loading={loadingPatch}
+          error={patchError}
           patch={patchData}
           onSelectMode={(mode) => {
             if (patchTargetId) openRefactorPatch(patchTargetId, mode);
@@ -3206,6 +3217,7 @@ export default function ArchitectureMapView({
           onClose={() => {
             setPatchModalOpen(false);
             setPatchTargetId(null);
+            setPatchError(null);
           }}
         />
 

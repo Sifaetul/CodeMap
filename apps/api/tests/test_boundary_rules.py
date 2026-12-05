@@ -94,6 +94,7 @@ def test_boundary_rules_crud_evaluation_and_tenant_isolation(client, db):
     init_data = init_res.json()
     assert init_data["summary"]["error_count"] >= 1
     assert f"file-{f_route.id}" in init_data["node_violations"]
+    assert "folder-app/routes" in init_data["node_violations"]
     assert f"edge-dep-{dep.id}" in init_data["violated_edge_ids"]
 
     # Create explicit custom rule

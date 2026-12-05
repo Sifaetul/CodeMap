@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from urllib.parse import unquote
 from uuid import UUID
 import re
 from typing import List, Dict, Any, Set, Optional
@@ -275,13 +276,14 @@ def _entity_meta_extras(
         start_line=start_line,
         end_line=end_line,
     )
-    churn_map = get_file_churn_metrics(db, snapshot.id)
+    churn_map = get_file_churn_metrics(db, snapshot.id, file_id=file_obj.id)
     ch = churn_map.get(file_obj.id)
     return {"github_url": github_url, "churn": ch}
 
 
 def build_entity_details_payload(db: Session, project: Project, entity_id: str) -> Dict[str, Any]:
     """Assemble Overview, Source Code, callers, and callees for a graph node."""
+    entity_id = unquote(entity_id).strip()
     # Get latest snapshot for project
     snapshot = db.query(RepositorySnapshot).join(Repository).filter(Repository.project_id == project.id).order_by(RepositorySnapshot.created_at.desc()).first()
 
@@ -609,6 +611,7 @@ def build_entity_impact_payload(
     max_depth: int = 5,
 ) -> Dict[str, Any]:
     """Compute direct breakage, transitive ripple chains, routes/DB/test risk, and checklist."""
+    entity_id = unquote(entity_id).strip()
     snapshot = (
         db.query(RepositorySnapshot)
         .join(Repository)
