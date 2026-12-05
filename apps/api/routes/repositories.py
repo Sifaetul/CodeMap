@@ -1,9 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status, UploadFile, File
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import Optional
 from uuid import UUID
 import os
+import httpx
 
 from packages.shared.models import (
     AnalysisFinding,
@@ -19,8 +21,9 @@ from packages.shared.models.relationship import CallRelationship, Dependency
 from apps.api.schemas.repository import GithubImportRequest, RepositoryResponse
 from apps.api.core.deps import get_db, get_current_user
 from packages.shared.utils.workspace import cleanup_workspace, get_workspace_dir
-from packages.shared.utils.git import clone_repository, GitError, validate_github_url
+from packages.shared.utils.git import clone_repository, GitError, validate_git_ref, validate_github_url
 from packages.shared.utils.zip import MAX_ZIP_SIZE, ZipExtractionError, extract_zip
+from packages.shared.branch_diff import compare_branch_architecture
 
 router = APIRouter()
 
@@ -55,8 +58,32 @@ def verify_project_access(project_id: UUID, db: Session, user: User) -> Project:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
 
-def _enqueue_github_snapshot(db: Session, repo: Repository):
+class GithubRepoBrowseRequest(BaseModel):
+    github_token: str = Field(..., min_length=4, max_length=256)
+
+
+class GithubReanalyzeRequest(BaseModel):
+    branch: Optional[str] = Field(default=None, max_length=128)
+    github_token: Optional[str] = Field(default=None, max_length=256)
+
+
+class BranchCompareRequest(BaseModel):
+    base_ref: str = Field(default="main", min_length=1, max_length=128)
+    head_ref: str = Field(..., min_length=1, max_length=128)
+    url: Optional[str] = Field(default=None, max_length=300)
+    github_token: Optional[str] = Field(default=None, max_length=256)
+
+
+def _enqueue_github_snapshot(
+    db: Session,
+    repo: Repository,
+    branch: Optional[str] = None,
+    github_token: Optional[str] = None,
+):
     """Create a snapshot & job, clone the GitHub repo, and dispatch background analysis."""
+    if branch and not validate_git_ref(branch):
+        raise HTTPException(status_code=400, detail="Invalid Git branch or ref format")
+
     snapshot = RepositorySnapshot(repository_id=repo.id)
     db.add(snapshot)
     db.commit()
@@ -69,7 +96,12 @@ def _enqueue_github_snapshot(db: Session, repo: Repository):
 
     workspace_dir = get_workspace_dir(str(snapshot.id), create=True)
     try:
-        clone_repository(repo.url, workspace_dir)
+        clone_repository(
+            repo.url,
+            workspace_dir,
+            github_token=github_token,
+            branch=branch,
+        )
     except GitError as e:
         db.delete(job)
         db.delete(snapshot)
@@ -85,6 +117,47 @@ def _enqueue_github_snapshot(db: Session, repo: Repository):
     return snapshot, job
 
 
+@router.post("/github/repos")
+def list_user_github_repositories(
+    payload: GithubRepoBrowseRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Browse the authenticated user's private & public GitHub repositories via transient PAT."""
+    token = payload.github_token.strip()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            res = client.get(
+                "https://api.github.com/user/repos?sort=updated&per_page=30&affiliation=owner,collaborator,organization_member",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "codeatlas",
+                },
+            )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"GitHub API request failed: {e}")
+    if res.status_code == 401:
+        raise HTTPException(status_code=401, detail="Invalid or expired GitHub token")
+    if res.status_code >= 400:
+        raise HTTPException(status_code=400, detail=f"GitHub API returned HTTP {res.status_code}")
+
+    repos = []
+    for item in res.json():
+        if not isinstance(item, dict) or not item.get("html_url"):
+            continue
+        repos.append({
+            "id": item.get("id"),
+            "full_name": item.get("full_name"),
+            "name": item.get("name"),
+            "html_url": item.get("html_url"),
+            "private": bool(item.get("private")),
+            "default_branch": item.get("default_branch") or "main",
+            "language": item.get("language"),
+            "updated_at": item.get("pushed_at") or item.get("updated_at"),
+        })
+    return {"repositories": repos}
+
+
 @router.post("/{project_id}/repositories/github", response_model=RepositoryResponse)
 def import_github_repository(
     project_id: UUID,
@@ -93,24 +166,33 @@ def import_github_repository(
     current_user: User = Depends(get_current_user)
 ):
     project = verify_project_access(project_id, db, current_user)
-    
-    if not validate_github_url(request.url):
+    clean_url = request.url.strip().rstrip("/")
+    if clean_url.endswith(".git"):
+        clean_url = clean_url[:-4]
+
+    if not validate_github_url(clean_url):
         raise HTTPException(status_code=400, detail="Invalid GitHub URL")
 
-    repo = db.query(Repository).filter(Repository.project_id == project.id, Repository.url == request.url).first()
+    repo = db.query(Repository).filter(Repository.project_id == project.id, Repository.url == clean_url).first()
     if not repo:
-        repo = Repository(project_id=project.id, url=request.url, source_type="github")
+        repo = Repository(project_id=project.id, url=clean_url, source_type="github")
         db.add(repo)
         db.commit()
         db.refresh(repo)
 
-    _enqueue_github_snapshot(db, repo)
+    _enqueue_github_snapshot(
+        db,
+        repo,
+        branch=request.branch,
+        github_token=request.github_token,
+    )
     return repo
 
 
 @router.post("/{project_id}/repositories/reanalyze", response_model=RepositoryResponse)
 def reanalyze_github_repository(
     project_id: UUID,
+    request: Optional[GithubReanalyzeRequest] = Body(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -125,8 +207,53 @@ def reanalyze_github_repository(
     if not repo:
         raise HTTPException(status_code=404, detail="No GitHub repository found for this project")
 
-    _enqueue_github_snapshot(db, repo)
+    _enqueue_github_snapshot(
+        db,
+        repo,
+        branch=request.branch if request else None,
+        github_token=request.github_token if request else None,
+    )
     return repo
+
+
+@router.post("/{project_id}/compare-ref")
+def compare_project_branches(
+    project_id: UUID,
+    payload: BranchCompareRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Compare architecture across two Git branches, tags, or PR refs and build a PR report."""
+    project = verify_project_access(project_id, db, current_user)
+    target_url = payload.url.strip().rstrip("/") if payload.url else None
+    if not target_url:
+        repo = (
+            db.query(Repository)
+            .filter(Repository.project_id == project.id, Repository.source_type == "github")
+            .order_by(Repository.created_at.desc())
+            .first()
+        )
+        target_url = repo.url if repo else None
+
+    if not target_url:
+        raise HTTPException(
+            status_code=400,
+            detail="No GitHub repository URL provided or linked to this project.",
+        )
+    if target_url.endswith(".git"):
+        target_url = target_url[:-4]
+    if not validate_github_url(target_url):
+        raise HTTPException(status_code=400, detail="Invalid GitHub URL")
+
+    try:
+        return compare_branch_architecture(
+            repo_url=target_url,
+            base_ref=payload.base_ref,
+            head_ref=payload.head_ref,
+            github_token=payload.github_token,
+        )
+    except GitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{project_id}/snapshots")

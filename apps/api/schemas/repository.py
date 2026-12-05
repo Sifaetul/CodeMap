@@ -1,9 +1,12 @@
-from pydantic import BaseModel, HttpUrl
+from typing import Optional
+from pydantic import BaseModel, Field
 from uuid import UUID
 from datetime import datetime
 
 class GithubImportRequest(BaseModel):
     url: str
+    branch: Optional[str] = Field(default=None, max_length=128)
+    github_token: Optional[str] = Field(default=None, max_length=256)
 
 class RepositorySnapshotResponse(BaseModel):
     id: UUID

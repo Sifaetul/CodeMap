@@ -3,10 +3,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ChevronRight, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, GitBranch, FileArchive, UploadCloud, FolderGit2, ExternalLink, Clock, CalendarDays, Download, RefreshCw, Share2 } from 'lucide-react';
+import { ChevronRight, ChevronDown, ChevronUp, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, GitBranch, FileArchive, UploadCloud, FolderGit2, ExternalLink, Clock, CalendarDays, Download, RefreshCw, Share2, Lock, KeyRound } from 'lucide-react';
 import AnalysisSummary from '@/components/AnalysisSummary';
 import SnapshotHistoryCard from '@/components/SnapshotHistoryCard';
 import ShareProjectModal from '@/components/ShareProjectModal';
+import BranchDiffCard from '@/components/BranchDiffCard';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -38,6 +39,11 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
   const router = useRouter();
   const [project, setProject] = useState<any>(null);
   const [githubUrl, setGithubUrl] = useState('');
+  const [githubBranch, setGithubBranch] = useState('');
+  const [githubToken, setGithubToken] = useState('');
+  const [showPrivateOpts, setShowPrivateOpts] = useState(false);
+  const [browsingRepos, setBrowsingRepos] = useState(false);
+  const [privateRepos, setPrivateRepos] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [uploadedFile, setUploadedFile] = useState<string | null>(null);
@@ -174,6 +180,44 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
     }
   };
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = sessionStorage.getItem('codemap_gh_pat');
+    if (saved) setGithubToken(saved);
+  }, []);
+
+  const handleChangeGithubToken = (val: string) => {
+    setGithubToken(val);
+    if (typeof window !== 'undefined') {
+      if (val.trim()) sessionStorage.setItem('codemap_gh_pat', val.trim());
+      else sessionStorage.removeItem('codemap_gh_pat');
+    }
+  };
+
+  const handleBrowsePrivateRepos = async () => {
+    if (!githubToken.trim()) {
+      setError('Enter a GitHub Personal Access Token (repo read scope) to load private repositories.');
+      return;
+    }
+    setBrowsingRepos(true);
+    setError('');
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API}/api/projects/github/repos`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ github_token: githubToken.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Could not load GitHub repositories');
+      setPrivateRepos(Array.isArray(data.repositories) ? data.repositories : []);
+    } catch (err: any) {
+      setError(err.message || 'Could not browse repositories');
+    } finally {
+      setBrowsingRepos(false);
+    }
+  };
+
   const handleGithubImport = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -184,7 +228,11 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
       const res = await fetch(`${API}/api/projects/${params.id}/repositories/github`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ url: githubUrl })
+        body: JSON.stringify({
+          url: githubUrl,
+          branch: githubBranch.trim() || undefined,
+          github_token: githubToken.trim() || undefined,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || 'Import failed');
@@ -435,6 +483,12 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
 
       <SnapshotHistoryCard projectId={params.id} refreshKey={job?.id || ''} />
 
+      <BranchDiffCard
+        projectId={params.id}
+        defaultRepoUrl={githubUrl || (job?.source_type === 'github' ? job.source : '')}
+        githubToken={githubToken}
+      />
+
       <section className="card overflow-hidden">
         <div className="px-6 sm:px-8 pt-6 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200">
           <div className="flex items-start gap-3">
@@ -471,27 +525,117 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
           {error && <div className="alert-error mb-5">{error}</div>}
 
           {importMode === 'github' ? (
-            <form onSubmit={handleGithubImport} className="animate-fade-in">
-              <label htmlFor="github-url" className="label">Repository URL</label>
-              <div className="flex flex-col sm:flex-row gap-3">
-                <div className="relative flex-1">
-                  <GitBranch size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                  <input
-                    id="github-url"
-                    type="text"
-                    value={githubUrl}
-                    onChange={(e) => setGithubUrl(e.target.value)}
-                    placeholder="https://github.com/user/repo"
-                    className="input pl-10"
-                    required
-                    disabled={loading}
-                  />
+            <form onSubmit={handleGithubImport} className="animate-fade-in space-y-4">
+              <div>
+                <label htmlFor="github-url" className="label">Repository URL</label>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative flex-1">
+                    <GitBranch size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                    <input
+                      id="github-url"
+                      type="text"
+                      value={githubUrl}
+                      onChange={(e) => setGithubUrl(e.target.value)}
+                      placeholder="https://github.com/user/repo"
+                      className="input pl-10"
+                      required
+                      disabled={loading}
+                    />
+                  </div>
+                  <button disabled={loading} className="btn btn-primary sm:w-48">
+                    {loading ? 'Processing…' : job?.status === 'COMPLETED' ? 'Re-analyze' : 'Import & analyze'}
+                  </button>
                 </div>
-                <button disabled={loading} className="btn btn-primary sm:w-48">
-                  {loading ? 'Processing…' : job?.status === 'COMPLETED' ? 'Re-analyze' : 'Import & analyze'}
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5">
+                  <p className="text-xs text-slate-500">
+                    Supports public repositories or private repos with an ephemeral access token.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivateOpts((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 transition"
+                  >
+                    <Lock size={12} />
+                    Private repo / branch options
+                    {showPrivateOpts ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                </div>
               </div>
-              <p className="text-xs text-slate-500 mt-2.5">Public GitHub repositories. The default branch is analyzed.</p>
+
+              {showPrivateOpts && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 animate-fade-in">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="label">Branch / Tag (optional)</label>
+                      <input
+                        type="text"
+                        value={githubBranch}
+                        onChange={(e) => setGithubBranch(e.target.value)}
+                        placeholder="Default branch (e.g. main)"
+                        className="input text-xs font-mono"
+                        disabled={loading}
+                      />
+                    </div>
+                    <div>
+                      <label className="label flex items-center gap-1">
+                        <KeyRound size={12} className="text-slate-400" />
+                        GitHub Personal Access Token (private repos)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          value={githubToken}
+                          onChange={(e) => handleChangeGithubToken(e.target.value)}
+                          placeholder="Enter fine-grained PAT (repo scope)"
+                          className="input text-xs font-mono flex-1"
+                          disabled={loading}
+                          autoComplete="off"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleBrowsePrivateRepos}
+                          disabled={browsingRepos || !githubToken.trim()}
+                          className="btn btn-secondary text-xs px-3 shrink-0 disabled:opacity-50"
+                        >
+                          {browsingRepos ? 'Loading…' : 'Browse Repos'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Kept in browser session memory only — never saved to CodeAtlas database or URLs.
+                      </p>
+                    </div>
+                  </div>
+
+                  {privateRepos.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Select Repository ({privateRepos.length})
+                      </div>
+                      <div className="max-h-44 overflow-y-auto rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+                        {privateRepos.map((r) => (
+                          <button
+                            key={r.id || r.html_url}
+                            type="button"
+                            onClick={() => {
+                              setGithubUrl(r.html_url);
+                              if (r.default_branch) setGithubBranch(r.default_branch);
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-indigo-50/70 transition text-xs"
+                          >
+                            <span className="font-mono font-medium text-slate-800 truncate flex items-center gap-1.5">
+                              {r.private && <Lock size={11} className="text-amber-600 shrink-0" />}
+                              {r.full_name}
+                            </span>
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              {r.language || 'Code'} · {r.default_branch}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </form>
           ) : uploadedFile ? (
             <div className="animate-fade-in rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-4 flex items-center justify-between gap-4">
