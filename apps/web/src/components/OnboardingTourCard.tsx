@@ -57,7 +57,7 @@ export default function OnboardingTourCard({
   const chapter = chapters[stepIndex] || null;
 
   return (
-    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-[min(92vw,470px)] rounded-2xl bg-slate-950/95 border border-indigo-400/35 shadow-[0_16px_48px_rgba(0,0,0,0.75)] backdrop-blur-2xl overflow-hidden text-slate-200">
+    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-[min(calc(100%-24px),470px)] rounded-2xl bg-slate-950/95 border border-indigo-400/35 shadow-[0_16px_48px_rgba(0,0,0,0.75)] backdrop-blur-2xl overflow-hidden text-slate-200">
       <div className="px-4 py-2.5 bg-gradient-to-r from-indigo-950/70 via-slate-900 to-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-6 h-6 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center shrink-0">

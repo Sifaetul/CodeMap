@@ -26,5 +26,19 @@
 
 ## Phase 4: UI/UX & Frontend Polish [COMPLETED]
 - [x] 4.1 Unify design system & theme across dashboard and graph
-- [x] 4.2 React Flow performance optimization (LOD, style cleanup, node type filters)
+- [x] 4.2 High-FPS HTML5 Canvas architecture map with LOD, type filters, node dragging, and undo
 - [x] 4.3 Rich code viewer with syntax highlighting, line numbers, and copy in node details panel
+
+## Phase 5: Interactive Sandboxes, Flows, Security & Polyglot AST [COMPLETED]
+- [x] 5.1 Guest Live Demo Playground (`/share/demo`), Public Share Links (`/share/[token]`), and embeddable `badge.svg`
+- [x] 5.2 End-to-End Request Flow Tracer (`API Route -> Auth -> Service -> DB`) with cyan animated flow overlay
+- [x] 5.3 Guided 5-Minute Codebase Onboarding Tour (`OnboardingTourCard`)
+- [x] 5.4 Security & Auth Exposure Audit Lens (`/security`, secret masking, unprotected route checks)
+- [x] 5.5 Tree-sitter Polyglot AST upgrade (`JS/TS/TSX`, `Go`, `Java`) with safe regex fallback
+
+## Phase 6: Churn Hotspots, Architecture Linter, Patches & Private GitHub PR Diffs [COMPLETED]
+- [x] 6.1 Git Churn Hotspots ("Bug Magnet Detector") + GitHub blob & VS Code deep links
+- [x] 6.2 Architecture Boundary Rules Linter (`ArchitectureRule` model, presets, custom rules, red edge violations)
+- [x] 6.3 AI/AST Auto-Refactor Unified Diff (`.patch`) Generator modal & API
+- [x] 6.4 Private GitHub repo connect (`GIT_ASKPASS` / OAuth / repo browser) & PR Branch Architecture Diff Bot
+- [x] 6.5 Verification & Cross-check: All 72 analyzer & API unit/integration tests + `tsc --noEmit` passing

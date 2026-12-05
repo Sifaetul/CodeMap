@@ -16,11 +16,13 @@ Hosted on **Render**:
 
 ## Key Features
 
-- **Polyglot Code & Dependency Analysis:** Parses Python, JavaScript/TypeScript, Go, and Java repositories into files, modules, classes, methods, functions, call relationships, imports, exposed API endpoints, and database models.
-- **Interactive Architecture Map:** 60fps HTML5 Canvas visualization (`apps/web`) with `Folders | Files | All` scope toggles, `Structure | Calls | Imports | Health` overlays, hover edge inspection, pinned folder pop-up previews, node dragging with `Ctrl/Cmd+Z` undo, and Mermaid/JSON export.
-- **Health, Centrality & Blast Radius:** Computes PageRank, afferent/efferent coupling (`Ca` / `Ce`), instability metrics, cycle detection, complexity hotspots, and transitive upstream impact simulation (`POST /api/projects/{id}/entities/{entity_id}/impact`).
-- **Hybrid Code Search & Snapshot Diffs:** Instant client-side Trie lookup combined with pure-Python TF-IDF semantic search (`GET /api/projects/{id}/search`) plus multi-snapshot comparison (`diff`) and one-click re-analysis.
-- **AST & Source-Code-Aware AI Assistant:** Floating `ChatWidget` and dedicated `/chat` view with SSE token streaming (`/chat/stream`), conversation context follow-ups, syntax-formatted `ChatMarkdown` code blocks, quick action chips, and direct **Ask AI** launch from the Entity Viewer.
+- **Guest Live Demo & Shareable Maps:** Try CodeAtlas immediately without signup at `/share/demo` (`GET /api/public/demo`), generate tokenized read-only public links (`POST /api/projects/{id}/share`), and embed live shields-style SVG status badges (`badge.svg`).
+- **Tree-Sitter Polyglot AST & Discovery:** Uses Tree-sitter (`tree-sitter-javascript`, `tree-sitter-typescript`, `tree-sitter-go`, `tree-sitter-java`) with safe regex fallback alongside Python `ast` to parse files, classes, methods, functions, JSX tags, API routes, ORM models, calls, and imports.
+- **Interactive Architecture Map:** 60fps HTML5 Canvas visualization (`apps/web`) with `Folders | Files | All` scope toggles, `Structure | Calls | Imports | Health` overlays, hover edge inspection, node dragging with `Ctrl/Cmd+Z` undo, Pre-Delete Impact & Removal simulation, and Mermaid/JSON export.
+- **End-to-End Request Flow Tracer & Onboarding Tour:** Trace live execution chains (`API Route → Auth → Service → DB Model`) with animated cyan graph pulses, and onboard engineers interactively via chaptered repository tours (`/onboarding-tour`).
+- **Security Lens, Git Churn Hotspots & Architecture Linter:** Detect leaked secrets, injection sinks, and unprotected mutation endpoints (`/security`); rank "Bug Magnets" via Git commit churn × cyclomatic complexity with GitHub & VS Code deep links (`/churn`); and enforce custom layer/cycle/coupling boundary rules (`/rules`).
+- **Auto-Refactor Patch Generator & PR Branch Diff Bot:** Generate downloadable unified `.patch` diffs for safe removal, interface decoupling, or simplification (`/refactor-patch`); browse/clone private GitHub repos via ephemeral `GIT_ASKPASS` PATs; and compare branches to generate copyable GitHub PR Markdown comments (`/compare-ref`).
+- **AST-Grounded AI Assistant:** Floating `ChatWidget` with SSE token streaming (`/chat/stream`), conversation history, syntax-formatted `ChatMarkdown` code blocks, and direct **Ask AI** launch across Entity Viewer, Security findings, Boundary Violations, and Tours.
   - Supports **Google Gemini** (`GEMINI_API_KEY`), **OpenAI / Groq** (`LLM_PROVIDER=openai`, `LLM_API_KEY`), **local Ollama** (`OLLAMA_BASE_URL`), and deterministic AST/call-graph synthesis when offline.
 
 ## Repository Structure

@@ -1696,6 +1696,7 @@ export default function ArchitectureMapView({
     setShowSecurityDrawer(false);
     setShowHotspotsDrawer(false);
     setShowRulesDrawer(false);
+    setShowTourCard(false);
     setShowHealth(false);
     if (!flowsLoaded) {
       setLoadingFlows(true);
@@ -1882,6 +1883,12 @@ export default function ArchitectureMapView({
       return;
     }
     setShowTourCard(true);
+    setShowFlowDrawer(false);
+    setShowSecurityDrawer(false);
+    setShowHotspotsDrawer(false);
+    setShowRulesDrawer(false);
+    setShowHealth(false);
+    setActiveFlowTrace(null);
     if (tourData) {
       selectTourStep(tourStepIndex, tourData);
       return;
@@ -1917,6 +1924,7 @@ export default function ArchitectureMapView({
     setShowFlowDrawer(false);
     setShowHotspotsDrawer(false);
     setShowRulesDrawer(false);
+    setShowTourCard(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (securityAudit) return;
@@ -1948,6 +1956,7 @@ export default function ArchitectureMapView({
     setShowSecurityDrawer(false);
     setShowFlowDrawer(false);
     setShowRulesDrawer(false);
+    setShowTourCard(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (hotspotsData) return;
@@ -1979,6 +1988,7 @@ export default function ArchitectureMapView({
     setShowSecurityDrawer(false);
     setShowHotspotsDrawer(false);
     setShowFlowDrawer(false);
+    setShowTourCard(false);
     setShowHealth(false);
     setActiveFlowTrace(null);
     if (rulesData) return;
@@ -2305,7 +2315,7 @@ export default function ArchitectureMapView({
           }}
           onClose={() => setShowRulesDrawer(false)}
         />
-        <div className="flex-1 relative">
+        <div className="flex-1 relative min-w-0">
           <ArchitectureCanvas
             nodes={renderedNodes}
             edges={edges}
@@ -2363,6 +2373,7 @@ export default function ArchitectureMapView({
                 setShowHotspotsDrawer(false);
                 setShowRulesDrawer(false);
                 setShowFlowDrawer(false);
+                setShowTourCard(false);
                 setShowHealth((v) => !v);
                 setActiveFlowTrace(null);
               }}
@@ -2603,7 +2614,7 @@ export default function ArchitectureMapView({
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: '100%', opacity: 0 }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="absolute right-0 top-0 w-full sm:w-[400px] lg:w-1/3 max-w-full h-full bg-gray-950/95 border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
+              className="absolute sm:relative right-0 top-0 w-full sm:w-[390px] lg:w-[430px] shrink-0 max-w-full h-full bg-gray-950/95 border-l border-gray-800 shadow-[-20px_0_40px_rgba(0,0,0,0.5)] flex flex-col z-20"
             >
               <div className="p-5 border-b border-gray-800/60 flex justify-between items-start">
                 <div>
@@ -2667,7 +2678,7 @@ export default function ArchitectureMapView({
                 </button>
               </div>
 
-              <div className="p-5 flex-1 overflow-y-auto custom-scrollbar">
+              <div className="p-5 pb-20 flex-1 overflow-y-auto custom-scrollbar">
                 {!entityDetails ? (
                   <div className="flex flex-col items-center justify-center h-full text-gray-500 space-y-4">
                     <div className="w-8 h-8 border-2 border-gray-600 border-t-[#8187ff] rounded-full animate-spin"></div>

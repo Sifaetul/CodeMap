@@ -1,11 +1,11 @@
 # Known Limitations
 
-1. **Regex-Based Polyglot Parsers (`JS/TS`, `Go`, `Java`)**:
-   - Python uses the standard library `ast` module, whereas JavaScript/TypeScript, Go, and Java use regex + brace-matching heuristics (`brace_utils.py`). Complex multi-line generics, macro-generated code, or dynamic metaprogramming may produce partial entity edges.
+1. **Tree-Sitter Fallback & Dynamic Constructs**:
+   - Python uses stdlib `ast` and JS/TS/TSX/Go/Java use Tree-sitter (`ts_engine.py`) with safe regex/brace-matching fallback if a grammar wheel is unavailable in a custom runtime. Macro-generated code, reflection, and runtime metaprogramming still produce partial static call edges.
 2. **Dynamic & Duck-Typed Dispatch**:
-   - Call resolution (`pipeline.py`) resolves local scope, explicit imports, and unique global symbols statically; runtime polymorphism, dependency injection containers, and reflection calls cannot be resolved statically.
-3. **Public GitHub Cloning Only (Default)**:
-   - `clone_repository` clones public `https://github.com/<owner>/<repo>` URLs; private repositories require uploading a `.zip` archive or configuring SSH/PAT credentials in the runtime environment.
+   - Call resolution (`pipeline.py`) resolves local scope, explicit imports, and unique global symbols statically; runtime polymorphism and dependency injection containers cannot always be inferred statically.
+3. **Ephemeral Private GitHub Access (PAT)**:
+   - Private GitHub cloning and branch comparison accept an optional Personal Access Token via transient request payload (`GIT_ASKPASS` / Bearer header) or optional `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` OAuth config, stored only in browser `sessionStorage` and never persisted in the database.
 4. **Stored File Size Cap**:
    - Files larger than `MAX_STORED_FILE_BYTES` (512 KB) or binary files are skipped from `files.content` database persistence to protect database storage and memory limits.
 5. **Hybrid Search vs Dense Embeddings**:

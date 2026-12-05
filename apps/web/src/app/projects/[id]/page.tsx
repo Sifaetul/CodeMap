@@ -483,12 +483,6 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
 
       <SnapshotHistoryCard projectId={params.id} refreshKey={job?.id || ''} />
 
-      <BranchDiffCard
-        projectId={params.id}
-        defaultRepoUrl={githubUrl || (job?.source_type === 'github' ? job.source : '')}
-        githubToken={githubToken}
-      />
-
       <section className="card overflow-hidden">
         <div className="px-6 sm:px-8 pt-6 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200">
           <div className="flex items-start gap-3">
@@ -673,6 +667,12 @@ export default function ProjectDetailsPage({ params }: { params: { id: string } 
           )}
         </div>
       </section>
+
+      <BranchDiffCard
+        projectId={params.id}
+        defaultRepoUrl={githubUrl || (job?.source_type === 'github' ? job.source : '')}
+        githubToken={githubToken}
+      />
 
       <ShareProjectModal
         isOpen={shareOpen}
